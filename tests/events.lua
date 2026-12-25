@@ -177,3 +177,40 @@ assert(Config.load().host=="" and not files[marker])
 assert(not plugin.onPageUpdate and not next(callbacks))
 remove(tmp)
 print("Setup, credential handling, triggers, manual delivery and cancellation passed")
+
+-- Pairing requires explicit phone approval. No device password in the URL or shell arguments.
+local link, secret = string.rep("b",32), string.rep("a",64)
+local calls, approved = 0, false
+package.loaded["ui/widget/qrmessage"] = {new = function(_, item) return item end}
+ui.nextTick = function(_, fn) fn() end
+package.loaded["ui/trapper"] = {
+    wrap = function(_, fn) fn() end,
+    dismissablePopen = function(_, cmd)
+        calls = calls + 1
+        assert(not cmd:find(secret,1,true))
+        assert(cmd:find("reader.invalid:8443:192.0.2.8",1,true))
+        if cmd:find("/pair/start",1,true) then
+            assert(cmd:find("POST",1,true))
+            return true, link .. " 012345 " .. secret .. "\n"
+        end
+        assert(cmd:find("/pair/status/" .. link,1,true))
+        return true, approved and "approved\n" or "pending\n"
+    end,
+}
+edit("Pair with phone", {"http://wrong", "", "/Books"}, false)
+assert(calls == 0)
+edit("Pair with phone", {"reader.invalid:8443","192.0.2.8","/Books"}, true)
+assert(info.text == "https://reader.invalid:8443/pair/" .. link and info.title:find("012345"))
+assert(not next(callbacks) and calls==1 and Config.load().host=="")
+info.dismiss_callback()
+assert(calls==2 and Config.load().host=="")
+approved=true
+tap("Finish pairing")
+local paired=Config.load()
+assert(paired.host=="reader.invalid" and paired.folder=="/Books" and paired.port==8443)
+assert(paired.user=="paired" and paired.password==secret and paired.ip=="192.0.2.8")
+assert(not next(callbacks) and calls==3)
+tap("Forget server")
+info.ok_callback()
+assert(Config.load().host=="")
+print("Phone approval, QR isolation, manual finish and device credential storage passed")

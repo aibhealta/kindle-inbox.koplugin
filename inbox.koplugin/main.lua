@@ -7,7 +7,7 @@ local Inbox = Widget:extend{ name = "inbox", is_doc_only = false }
 local started, asleep, queued = false, false, false
 local last, last_connection, generation = 0, 0, 0
 local marker = "/tmp/kindle-inbox.active"
-local session, script
+local session, script, pending
 local cfg, problem = Config.load()
 
 local function message(text)
@@ -78,7 +78,7 @@ local function save(c)
     local ok, err = Config.save(c)
     if not ok then message(err) return false end
     invalidate()
-    cfg, problem = c, nil
+    cfg, problem, pending = c, nil, nil
     os.remove("/tmp/kindle-inbox.status")
     os.remove("/tmp/kindle-inbox.ok")
     return true
@@ -146,6 +146,97 @@ end
 
 local function configured() return cfg.host ~= "" end
 
+-- These are two explicit, cancellable HTTPS calls. No polling while the QR is open.
+local function origin(c)
+    return "https://" .. c.host .. (c.port == 443 and "" or ":" .. c.port)
+end
+
+local function pairingRequest(c, path, callback)
+    if asleep or not Network:isWifiOn() or not Network:isConnected() then
+        message("Connect to Wi-Fi before pairing.")
+        return
+    end
+    local trap = require("ui/trapper")
+    local cmd = "curl -q --silent --fail --proto '=https' --max-time 12 --connect-timeout 6 --max-filesize 512"
+    if c.ip ~= "" then
+        cmd = cmd .. " --resolve " .. Config.quote(c.host .. ":" .. c.port .. ":" .. c.ip)
+    end
+    if path == "/pair/start" then cmd = cmd .. " --request POST" end
+    cmd = cmd .. " " .. Config.quote(origin(c) .. path) .. " </dev/null 2>/dev/null; echo"
+    trap:wrap(function()
+        local completed, result = trap:dismissablePopen(cmd, "Contacting inbox…")
+        if completed and not asleep then
+            callback((result or ""):match("^%s*(.-)%s*$"))
+        end
+    end)
+end
+
+local function finishPairing()
+    local request = pending
+    if not request then return end
+    pairingRequest(request.c, "/pair/status/" .. request.id, function(result)
+        if request ~= pending then return end
+        if result == "approved" then
+            if save(request.c) then
+                pending = nil
+                message("Paired. Tap Check now when you are ready to download.")
+            end
+        else
+            message("Approval not confirmed. After approving on your phone, tap Finish pairing. If the code expired, start again.")
+        end
+    end)
+end
+
+local function pair()
+    local ok, QR = pcall(require, "ui/widget/qrmessage")
+    if not ok then message("QR display is unavailable. Use Server and sign-in.") return end
+    local dialog
+    dialog = require("ui/widget/multiinputdialog"):new{
+        title = "Pair with phone",
+        fields = {
+            { description = "HTTPS server", text = configured() and origin(cfg) or "", hint = "books.example.org" },
+            { description = "LAN IPv4 override (optional)", text = cfg.ip, hint = "Use DNS" },
+            { description = "Download folder", text = cfg.folder },
+        },
+        buttons = {{
+            { text = "Cancel", id = "close", callback = function() UI:close(dialog) end },
+            { text = "Show QR code", callback = function()
+                local fields = dialog:getFields()
+                local c = Config.copy(cfg)
+                c.host, c.port = Config.endpoint(fields[1])
+                if not c.host then message("Enter an HTTPS hostname and optional port.") return end
+                c.ip, c.folder = fields[2], fields[3]
+                c.user, c.password = "paired", "pending"
+                local valid, err = Config.validate(c)
+                if not valid then message(err) return end
+                UI:close(dialog)
+                pending = nil
+                pairingRequest(c, "/pair/start", function(result)
+                    local id, code, secret = result:match("^([a-f0-9]+) (%d+) ([a-f0-9]+)$")
+                    if not id or #id ~= 32 or #code ~= 6 or #secret ~= 64 then
+                        message("Could not start pairing. Check Wi-Fi, server, LAN address and pairing support.")
+                        return
+                    end
+                    c.password = secret
+                    local request = {id = id, c = c}
+                    pending = request
+                    UI:show(QR:new{
+                        title = "Phone code: " .. code,
+                        text = origin(c) .. "/pair/" .. id,
+                        dismiss_callback = function()
+                            UI:nextTick(function()
+                                if request == pending and not asleep then finishPairing() end
+                            end)
+                        end,
+                    })
+                end)
+            end },
+        }},
+    }
+    UI:show(dialog)
+    dialog:onShowKeyboard()
+end
+
 function Inbox:init()
     self.ui.menu:registerToMainMenu(self)
     if started then return end
@@ -158,6 +249,8 @@ function Inbox:addToMainMenu(items)
     items.kindle_inbox = {
         text = "Kindle Inbox",
         sub_item_table = {
+            { text = "Pair with phone", callback = pair },
+            { text = "Finish pairing", enabled_func = function() return pending ~= nil end, callback = finishPairing },
             { text = "Server and sign-in", callback = server },
             { text = "Delivery folder and LAN", enabled_func = configured, callback = delivery },
             { text = "Check now", enabled_func = configured, callback = function()
@@ -191,7 +284,7 @@ function Inbox:addToMainMenu(items)
                     ok_callback = function()
                         if not os.remove(Config.path) then message("Could not remove settings.") return end
                         invalidate()
-                        cfg, problem = Config.copy(), nil
+                        cfg, problem, pending = Config.copy(), nil, nil
                     end,
                 })
             end },
