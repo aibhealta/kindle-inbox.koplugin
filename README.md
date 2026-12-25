@@ -1,6 +1,6 @@
 # Kindle Inbox
 
-A KOReader plugin for receiving books from a self-hosted HTTPS queue. It checks when you start KOReader, wake your reader, reconnect to Wi-Fi or close a book. Between events it makes no requests. It never switches on Wi-Fi.
+A KOReader plugin for receiving books from a self-hosted HTTPS queue. It checks when you start KOReader, wake your reader, reconnect to Wi-Fi or close a book. It also connects when you explicitly request a download, history, pairing or connection test. It never switches on Wi-Fi.
 
 **You need a compatible server.** This repository contains the client and the [protocol](#server-protocol). No hosted service or account is included. A plain folder, WebDAV share or OPDS catalog will not work on its own.
 
@@ -14,7 +14,7 @@ The target is a Kindle running KOReader with a POSIX shell, /proc/uptime, /proc/
 
 ### Choose your folder and sign in (v1.4)
 
-Open **Kindle Inbox → Download folder** in KOReader. Tap folders to browse, then tap **Select this folder** and **Choose**. You can also long-press a folder to choose it. Before first sign-in the selection is saved with your login. Connect to Wi-Fi and choose a sign-in method.
+Open **Kindle Inbox → Download folder** in KOReader. Tap folders to browse, then tap **Select this folder** and **Choose**. You can also long-press a folder to choose it. If you choose a folder before signing in, it stays in memory until you save your login. Connect to Wi-Fi and choose a sign-in method.
 
 - **Sign in with phone (QR)** requires a server with phone approval. Enter the HTTPS hostname and any IP overrides. Choose **Show QR code**. Scan with your phone, verify the site address, sign in and enter the six digits displayed above the QR. After approving on your phone, tap **I approved** on the reader. If the code expires, tap **New code**. **Back** returns to your entries.
 - **Sign in with password** takes the HTTPS hostname, optional port (for example `books.example.org:8443`), device username and password. Use letters, digits or `._~-` in the credentials. At first setup you can switch to **Server IPs** and back without losing your entries.
@@ -29,10 +29,16 @@ The menu shows your sign-in method, server and destination. **Last download chec
 
 - **Download books now** checks the queue, downloads waiting books and shows the result. Tap the progress message to let it finish in the background.
 - **Test connection** checks sign-in and shows the route that answered, waiting books and the last download result. The server offers up to three books per request, so three or more are shown as a lower bound. The test never downloads or acknowledges books.
-- **Download history** lists previously delivered books on servers that support redownloads. Select a book and confirm **Download again** to restore it to the current folder. The client verifies an identical file without downloading it again. It leaves conflicting files untouched.
+- **Download history** lists previously delivered books on servers that support redownloads. Select a book and confirm **Download again** to restore it to the current folder. The client verifies an identical file without downloading it again. If a different file occupies the same name, it stays untouched. Inspect the conflict or choose a different folder before retrying.
 - **Download folder** changes the destination for future downloads. Existing books stay in place.
 - **Download settings** shows the automatic download switch and the timing and limits already in effect.
 - **Account and server** lets you change the login, edit **Server IPs** or sign out.
+
+### Restoring books
+
+Deleting a local file does not automatically request another copy. **Download history** requires a connection and a server that retains verified copies. A book marked **Unavailable** has a receipt but no verified copy available from the server. Choose **Older downloads** to continue beyond the first 40 entries when available.
+
+On compatible servers, the owner website can also queue a book with **Send again**. The next automatic check or **Download books now** picks it up. If automatic downloads are off, use the manual check. Changing folders does not move existing files or scan other folders for duplicates.
 
 ### Folder and network settings
 
@@ -75,14 +81,14 @@ Each record is `sha256 size filename` separated by single ASCII spaces. Use 64 l
 
 Both routes require the same device authentication and no-store policy as the queue. Keep a verified archive before offering a book for redownload.
 
-- `GET /history?offset=0` returns up to 40 lines, newest first, each containing `sha256 available filename`. Use 1 for available or 0 for unavailable. Append `more 40` with the next offset when another page exists. Keep responses within 16 KiB. Return an empty body for an empty history.
+- `GET /history?offset=0` returns up to 40 lines, newest first, each containing `sha256 available filename`. Use 1 for available or 0 for unavailable. When another page exists, append a final line containing `more` and the next offset separated by a space, for example `more 40` on the first page. Keep responses within 16 KiB. Return an empty body for an empty history.
 - `POST /resend/{sha256}` queues a previously acknowledged book and returns HTTP 200 with one newline-terminated pending record for that same digest, or 404 if unavailable. The client uses the normal book and receipt routes. A failed transfer stays queued for a later check.
 
 ### Optional pairing endpoints
 
 All pairing responses must use HTTPS and disable caching. For **POST /pair/start**, return an opaque 32-character lowercase hex ID, a six-digit code (including leading zeros) and a 64-character lowercase hex credential, space-separated on one line. Keep that credential inactive until approval. Do not log the response.
 
-Serve an authenticated owner-only page at **/pair/{id}**. Require an explicit same-origin POST with the correct code. Limit guessing, expire requests within five minutes, and never return the credential to the phone. Bind approval to that exact pending device. The reference flow replaces the last paired device when approving a new one. Support revocation on the server.
+Serve an authenticated owner-only page at **/pair/{id}**. Require an explicit same-origin POST with the correct code. Limit guessing, expire requests within five minutes, and never return the credential to the phone. Bind approval to that exact pending device. The reference flow replaces the last paired device when approving a new one. Explain the access being granted, including history and redownloads if supported. Support revocation on the server.
 
 **GET /pair/status/{id}** returns the single word `approved` for the active ID, otherwise `pending`. The reader then uses HTTP Basic with username `paired` and the original device credential. Signing out locally does not revoke a server login.
 
