@@ -44,10 +44,113 @@ local function run(args, title, callback, cleanup, failed)
     end)
 end
 
+-- One popup follows the current pass from looking to downloading to the result.
+-- Polling reads a local file, and only while that pass is running.
+local popup, watch
+
+local function closePopup()
+    local old = popup
+    popup = nil
+    if old then UI:close(old) end
+end
+
+local function showPopup(text)
+    if watch.hidden or watch.text == text then return end
+    watch.text = text
+    closePopup()
+    local box
+    box = require("ui/widget/infomessage"):new{
+        text = text .. "\n\nTap to hide.",
+        -- KOReader also calls this when the plugin closes the popup itself.
+        dismiss_callback = function()
+            if popup ~= box then return end
+            popup = nil
+            if watch then watch.hidden = true end
+        end,
+    }
+    popup = box
+    UI:show(box)
+end
+
+local function downloading(details)
+    local n, total, size, name = details:match("^(%d+) (%d+) (%d+) (%S+)$")
+    if not n then return end
+    -- The server names files Title_words-<16 hex digits>.ext
+    local title = name:gsub("%-" .. ("%x"):rep(16) .. "%..*$", ""):gsub("_", " ")
+    local text = (total == "1" and "Downloading book…" or "Downloading book " .. n .. " of " .. total .. "…")
+        .. "\n" .. title
+    -- Coarse steps keep e-ink redraws rare.
+    local bytes = require("libs/libkoreader-lfs").attributes(cfg.folder .. "/.inbox.part", "size") or 0
+    local percent = math.min(100, math.floor(bytes * 4 / tonumber(size)) * 25)
+    if percent > 0 then text = text .. "\n" .. percent .. "%" end
+    showPopup(text)
+end
+
+local poll
+local function endWatch()
+    if watch then UI:unschedule(poll) end
+    watch = nil
+    closePopup()
+end
+
+poll = function()
+    if not watch then return end
+    local pass, state, details = (readLine("/tmp/kindle-inbox.progress") or ""):match("^(%S+) (%S+) ?(.*)$")
+    local manual = watch.manual
+    if pass == watch.pass and state ~= "book" then
+        endWatch()
+        if state == "done" then
+            local count = tonumber(details) or 0
+            if count > 0 then
+                UI:show(require("ui/widget/infomessage"):new{
+                    text = count == 1 and "Received 1 new book." or "Received " .. count .. " new books.",
+                    timeout = 4,
+                })
+            elseif manual then
+                message("No new books.")
+            end
+        elseif state == "failed" or manual then
+            message(details)
+        end
+        return
+    end
+    -- An earlier pass in this session may still be downloading while this one waits.
+    if state == "book" and session and pass:sub(1, #session + 1) == session .. "-" then
+        downloading(details)
+    end
+    watch.ticks = watch.ticks + 1
+    -- Allow for waiting on an earlier pass. This only matters if the helper was killed.
+    if watch.ticks > 2 * cfg.budget + 30 then
+        endWatch()
+        if manual then message("No response from the inbox helper. Check installation and Wi-Fi.") end
+        return
+    end
+    UI:scheduleIn(1, poll)
+end
+
+local function startWatch(pass, text, manual)
+    if manual or not watch then
+        endWatch()
+        watch = {pass = pass, manual = manual, ticks = 0}
+        showPopup(text)
+    else
+        -- A reconnect takes over the popup, which stays hidden if it was hidden.
+        UI:unschedule(poll)
+        watch.pass, watch.ticks = pass, 0
+    end
+    UI:scheduleIn(1, poll)
+end
+
 local function check(redownload)
     local kind = queued
     queued = false
     if asleep or cfg.host == "" then return end
+    if kind ~= "manual" and watch and watch.manual then
+        -- Let a download the user asked for report its own result first.
+        queued = kind
+        UI:scheduleIn(5, check)
+        return
+    end
     if not Network:isWifiOn() or not Network:isConnected() then
         if kind == "manual" then message("Offline. Connect to Wi-Fi and try again.") end
         return
@@ -76,16 +179,10 @@ local function check(redownload)
     end
     last = now
     local args = {script, session, tostring(now), previous, Config.path}
-    if kind == "manual" then
-        args[6] = redownload and "resend" or "manual"
-        args[7] = redownload
-        local token = session
-        run(args, "Downloading books… Tap to hide.", function(result)
-            if session == token then message(result) end
-        end)
-    else
-        run(args)
-    end
+    if redownload then args[6], args[7] = "resend", redownload end
+    startWatch(session .. "-" .. now, redownload and "Requesting book…" or "Looking for new books…",
+        kind == "manual")
+    run(args)
 end
 
 local function download(digest)
@@ -99,6 +196,7 @@ local function checkNow()
 end
 
 local function invalidate()
+    endWatch()
     if queued then UI:unschedule(check) end
     if session then os.remove(marker) end
     session, queued, last, last_connection = nil, false, 0, 0
@@ -598,6 +696,10 @@ end
 function Inbox:onNetworkConnected() schedule(cfg.connect, "connection") end
 function Inbox:onCloseDocument() schedule(cfg.close, "close") end
 function Inbox:onNetworkDisconnected() invalidate() end
+
+-- KOReader waits for every window to close before it exits.
+function Inbox:onExit() endWatch() end
+function Inbox:onRestart() endWatch() end
 
 function Inbox:onSuspend()
     asleep = true

@@ -5,19 +5,29 @@ umask 077
 auth=${4:?missing settings path}
 runtime=/tmp/kindle-inbox
 session=${1:?missing session}
+pass=${2:-0}
 mode=${5:-auto}
 interactive=false
 case "$mode" in
     test|probe|start|finish|history) interactive=true;;
-    manual|auto|resend) ;;
+    auto|resend) ;;
     *) exit 2;;
 esac
 status() {
     if ! "$interactive"; then printf '%s\n' "$1" > "$runtime.status"; fi
-    if { [ "$mode" = manual ] || [ "$mode" = resend ]; } && [ "$1" != 'Checking inbox' ]; then printf '%s\n' "$1"; fi
     if "$interactive"; then printf 'Error: %s\n' "$1"; fi
 }
-stop() { status "$1"; exit "${2:-2}"; }
+# The plugin's popup follows this file while a pass runs. Each line names its pass.
+found=false
+progress() {
+    if ! "$interactive"; then printf '%s-%s %s\n' "$session" "$pass" "$1" > "$runtime.progress" || :; fi
+}
+stop() {
+    status "$1"
+    # Once books are known to be waiting, a failure is worth interrupting for.
+    if "$found"; then progress "failed $1"; else progress "missed $1"; fi
+    exit "${2:-2}"
+}
 active() {
     if "$interactive"; then return 0; fi
     [ -r "$runtime.active" ] && read -r current < "$runtime.active" && [ "$current" = "$session" ]
@@ -39,6 +49,10 @@ if ! "$interactive"; then
     active || exit 0
     # The earlier request may have succeeded while this reconnect waited on the lock.
     if [ "${3:--}" != "-" ] && [ -r "$runtime.ok" ] && read -r ok < "$runtime.ok" && [ "$ok" = "$3" ]; then
+        # This pass replaced the earlier one in the popup, so repeat its result.
+        outcome='done 0'
+        if [ -r "$runtime.progress" ]; then read -r _ outcome < "$runtime.progress" || :; fi
+        progress "${outcome:-done 0}"
         exit 0
     fi
     status 'Checking inbox'
@@ -224,6 +238,7 @@ deliver() {
     else
         free=$(df -Pk "$dest" | awk 'END {print $4}')
         [ "$free" -gt $((size / 1024 + 8192)) ] || { issue='Low storage'; return 1; }
+        progress "book $attempts $total $size $name"
         request "books/$id" "$part" "$budget" "$size" GET 200 || return 1
         active || stop 'Paused' 0
         verify "$part" || return 1
@@ -242,6 +257,9 @@ if [ "$mode" = resend ]; then
 else
     request pending "$queue" 12 4096 GET 200 || stop 'Inbox endpoint missing'
 fi
+total=$(awk 'END {print NR}' "$queue")
+[ "$total" -le "$limit" ] || total=$limit
+[ "$total" -eq 0 ] || found=true
 attempts=0
 failed=0
 issue='Book missing, conflicting or damaged'
@@ -253,8 +271,12 @@ while read -r id size name extra; do
 done < "$queue"
 [ "$failed" -eq 0 ] || stop "$issue" 1
 if [ "$mode" = resend ]; then
-    if [ "$existing" = 1 ]; then status 'Already downloaded. File verified.'; else status 'Book downloaded again.'; fi
+    result='Book downloaded again.'
+    if [ "$existing" = 1 ]; then result='Already downloaded. File verified.'; fi
+    status "$result"
+    progress "resent $result"
     exit 0
 fi
-printf '%s-%s\n' "$session" "${2:-0}" > "$runtime.ok"
+printf '%s-%s\n' "$session" "$pass" > "$runtime.ok"
 if [ "$attempts" -eq 0 ]; then status 'Inbox empty'; else status "Books received: $attempts"; fi
+progress "done $attempts"

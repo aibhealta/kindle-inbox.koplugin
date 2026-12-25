@@ -38,20 +38,29 @@ package.loaded["ui/widget/multiinputdialog"] = {new = function(_, item)
     return item
 end}
 local now, runs, callbacks, online = 1000, 0, {}, false
+local launched
+local check, poll, polling, partial
 local ui = {
     scheduleIn = function(_, delay, cb)
+        -- The first callback is always a check. The only other one is the popup poll.
+        check = check or cb
+        if cb ~= check then
+            assert(delay == 1 and not polling)
+            poll, polling = cb, true
+            return
+        end
         assert(delay >= 1 and delay <= 120 and next(callbacks) == nil)
         callbacks[cb] = delay
     end,
-    unschedule = function(_, cb) callbacks[cb] = nil end,
+    unschedule = function(_, cb) callbacks[cb] = nil if cb == poll then polling = false end end,
 }
-local function fire()
+local function fire(deferred)
     local cb, delay = next(callbacks)
     assert(cb)
     callbacks[cb] = nil
     now = now + delay
     cb()
-    assert(next(callbacks) == nil)
+    assert((next(callbacks) ~= nil) == (deferred == true))
 end
 package.loaded["ui/widget/container/widgetcontainer"] = { extend = function(_, t) return t end }
 package.loaded["ui/uimanager"] = ui
@@ -62,7 +71,10 @@ package.loaded["ui/network/manager"] = {
 local files, menu = {}, {}
 ui.setDirty = function(_, panel, kind) assert(panel.canvas and kind == "full") end
 ui.show = function(_, item) info = item end
-ui.close = function(_, item) closed = item end
+ui.close = function(_, item)
+    closed = item
+    if item and item.dismiss_callback then item.dismiss_callback() end
+end
 local open, remove, execute = io.open, os.remove, os.execute
 io.open = function(path, mode)
     if path:sub(1,#tmp) == tmp then return open(path, mode) end
@@ -84,7 +96,15 @@ os.execute = function(command)
     assert(command:find(Config.quote(Config.path), 1, true))
     assert(online and command:match("fetch.sh") and command:sub(-1) == "&")
     assert(command:find(files["/tmp/kindle-inbox.active"], 1, true))
-    runs = runs + 1
+    runs, launched = runs + 1, command
+end
+local marker, progress = "/tmp/kindle-inbox.active", "/tmp/kindle-inbox.progress"
+-- Report progress for the newest pass, then let the popup poll once.
+local function report(text, at)
+    if text then files[progress] = files[marker] .. "-" .. (at or now) .. " " .. text end
+    assert(polling)
+    polling = false
+    poll()
 end
 local plugin = dofile(root .. "/main.lua")
 plugin.path = root
@@ -124,6 +144,10 @@ local function tap(label)
     return assert(item, label).callback({}) -- KOReader passes its menu to callbacks.
 end
 package.loaded["libs/libkoreader-lfs"] = {attributes = function(path, what)
+    if what == "size" then
+        assert(path == "/My Books/.inbox.part")
+        return partial
+    end
     assert(what == "mode")
     if path ~= Config.defaults.folder then return "directory" end
 end}
@@ -204,12 +228,32 @@ plugin:onResume()
 plugin:onNetworkConnected()
 fire()
 assert(runs == 1)
+-- The popup follows a pass from looking, to each download, to the result.
+local popup = info
+assert(popup.text:find("Looking for new books") and not popup.timeout)
+report()
+assert(info == popup and polling)
+report("book 1 2 1000 A_Good_Book-0123456789abcdef.fb2.zip")
+assert(closed == popup and info.text:find("Downloading book 1 of 2…\nA Good Book\n\n", 1, true))
+partial = 600
+report()
+assert(info.text:find("A Good Book\n50%", 1, true))
+popup, partial = info, 700
+report()
+assert(info == popup)
+partial = nil
+report("done 2")
+assert(closed == popup and info.text == "Received 2 new books." and info.timeout and not polling)
 plugin:onCloseDocument()
 assert(not next(callbacks))
 now = now + 500
 plugin:onCloseDocument()
 fire()
 assert(runs == 2)
+-- Nothing waiting, or no route: an automatic check just closes its popup.
+popup = info
+report("done 0")
+assert(closed == popup and info == popup and not polling)
 now = now + 60
 plugin:onCloseDocument()
 plugin:onSuspend()
@@ -221,32 +265,60 @@ assert(not next(callbacks))
 plugin:onNetworkConnected()
 fire()
 assert(runs == 3)
+-- Hiding lasts for the pass, but new books or a failed download still report.
+popup = info
+ui:close(popup)
+report("book 1 1 1000 Book-0123456789abcdef.epub")
+assert(info == popup and polling)
+report("failed Low storage")
+assert(info.text == "Low storage" and not polling)
+now = now + 60
+plugin:onCloseDocument()
+fire()
+popup = info
+report("missed Connection failed")
+assert(closed == popup and info == popup and not polling)
+now = now + 60
+plugin:onCloseDocument()
+fire()
+popup = info
+assert(polling)
 plugin:onSuspend()
+assert(closed == popup and not polling)
 plugin:onResume()
 fire()
-assert(runs == 4)
-local marker = "/tmp/kindle-inbox.active"
+assert(runs == 6)
 local old = files[marker]
 assert(old)
 -- A failed wake launch must not suppress the first actual connection.
 now = now + 5
 plugin:onNetworkConnected()
 plugin:onNetworkConnected()
+-- The reconnect waits on the wake pass, whose download stays visible.
+report("book 1 1 1000 Book-0123456789abcdef.epub")
+popup = info
+local wake = now
 fire()
-assert(runs == 5)
+assert(runs == 7 and info == popup)
+report("book 1 1 1000 Book-0123456789abcdef.epub", wake)
+assert(info == popup)
+report("done 1", wake)
+assert(info == popup and polling)
+report("done 1")
+assert(info.text == "Received 1 new book.")
 plugin:onNetworkConnected()
 assert(next(callbacks) == nil)
 plugin:onSuspend()
 assert(files[marker] == nil)
 plugin:onResume()
 fire()
-assert(runs == 6 and old ~= files[marker])
+assert(runs == 8 and old ~= files[marker])
 -- The same delayed connection must do no work if the wake succeeded.
 files["/tmp/kindle-inbox.ok"] = files[marker] .. "-" .. now
 now = now + 5
 plugin:onNetworkConnected()
 fire()
-assert(runs == 6)
+assert(runs == 8)
 plugin:onNetworkDisconnected()
 assert(not files[marker])
 files["/tmp/kindle-inbox.status"] = "Authentication failed"
@@ -271,45 +343,68 @@ assert(not entry(settings, "Automatic downloads").checked_func())
 assert(not next(callbacks))
 plugin:onNetworkConnected()
 assert(not next(callbacks) and Config.load().automatic == 0)
-package.loaded["ui/trapper"] = {
-    wrap = function(_, fn) fn() end,
-    dismissablePopen = function(_, cmd)
-        assert(cmd:find("'manual'", 1, true))
-        assert(not cmd:find("test_token",1,true))
-        runs = runs + 1
-        return true, "Books received: 2\n"
-    end,
-}
+assert(not polling)
+for state, text in pairs({["done 2"]="Received 2 new books.", ["done 0"]="No new books.",
+                          ["missed Authentication failed"]="Authentication failed"}) do
+    tap("Download books now")
+    assert(info.text:find("Looking for new books") and polling)
+    report(state)
+    assert(info.text==text and not polling)
+end
+-- A killed helper cannot leave the popup or its poll behind.
+now = now + 1
 tap("Download books now")
-assert(runs==7 and info.text=="Books received: 2")
+popup = info
+for _ = 1, 2 * 90 + 31 do report() end
+assert(not polling and closed==popup and info.text:find("No response"))
+tap("Download books now")
+popup = info
+plugin:onExit()
+assert(not polling and closed==popup)
+-- An automatic check waits until a manual download has reported.
+tap("Automatic downloads")
+now = now + 60
+tap("Download books now")
+now = now + 60
+plugin:onNetworkConnected()
+fire(true)
+assert(runs == 14 and polling)
+report("done 1", now - 80)
+assert(info.text == "Received 1 new book.")
+fire()
+assert(runs == 15 and info.text:find("Looking"))
+report("done 0")
+tap("Automatic downloads")
 package.loaded["ui/widget/menu"] = {new = new}
 local book = string.rep("c",64)
-local resend = 0
+local before = runs
+package.loaded["ui/trapper"] = {wrap = function(_, fn) fn() end}
 package.loaded["ui/trapper"].dismissablePopen = function(_, cmd)
-    if cmd:find("'history'",1,true) then
-        local f = assert(open(draft))
-        assert(f:read("*a"):find("password test_token", 1, true))
-        f:close()
-        if cmd:find("'40'",1,true) then return true, "empty" end
-        return true, book .. " 1 Test_Book-" .. book:sub(1,16) .. ".epub\n" ..
-            string.rep("d",64) .. " 0 Another.epub\nmore 40\n"
-    end
-    assert(cmd:find("'resend' '" .. book .. "'", 1, true))
-    resend = resend + 1
-    return true, "Book downloaded again."
+    assert(cmd:find("'history'",1,true))
+    local f = assert(open(draft))
+    assert(f:read("*a"):find("password test_token", 1, true))
+    f:close()
+    if cmd:find("'40'",1,true) then return true, "empty" end
+    return true, book .. " 1 Test_Book-" .. book:sub(1,16) .. ".epub\n" ..
+        string.rep("d",64) .. " 0 Another.epub\nmore 40\n"
 end
 tap("Download history")
 local history = info.item_table
 assert(history[1].text == "Test Book.epub" and not open(draft))
 history[2].callback()
-assert(info.text:find("No verified") and resend == 0)
+assert(info.text:find("No verified") and runs == before)
 history[3].callback()
 assert(info.text:find("No previous"))
 tap("Download history")
 info.item_table[1].callback()
-assert(info.text:find("/My Books") and resend == 0)
+assert(info.text:find("/My Books") and runs == before)
 info.ok_callback()
-assert(info.text == "Book downloaded again." and resend == 1)
+assert(runs == before + 1 and launched:find("'resend' '" .. book .. "'", 1, true))
+assert(info.text:find("Requesting book") and polling)
+report("book 1 1 1000 Test_Book-0123456789abcdef.epub")
+assert(info.text:find("Downloading book…\nTest Book\n", 1, true))
+report("resent Book downloaded again.")
+assert(info.text == "Book downloaded again." and not polling)
 tap("Sign out")
 info.ok_callback()
 assert(Config.load().host=="" and not files[marker])
@@ -371,7 +466,7 @@ assert(info.text:find("verified") and Config.load().folder=="/My Books")
 press("Cancel")
 files["/tmp/kindle-inbox.status"]="Books received: 2"
 tap("Test connection")
-assert(info.text:find("verified") and info.text:find("Books received: 2") and runs==7)
+assert(info.text:find("verified") and info.text:find("Books received: 2") and runs==before+1)
 online=false
 tap("Test connection")
 assert(info.text:find("Offline") and info.text:find("Books received: 2"))
@@ -432,7 +527,7 @@ local paired=Config.load()
 assert(paired.host=="reader.invalid" and paired.folder=="/Books" and paired.port==8443)
 assert(paired.user=="paired" and paired.password==secret and paired.ip=="192.0.2.8")
 assert(paired.fallback=="192.0.2.9" and info.ok_text=="Download now")
-assert(not next(callbacks) and calls==6 and not open(draft) and runs==7)
+assert(not next(callbacks) and calls==6 and not open(draft) and runs==before+1)
 assert(entry(inbox(), "Account and server").text:find("phone"))
 assert(entry(inbox(), "Download folder").text_func():find("/Books"))
 tap("Sign in with password")
