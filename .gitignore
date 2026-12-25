@@ -1,0 +1,4 @@
+*.netrc*
+lan-ip
+*.zip
+.DS_Store
