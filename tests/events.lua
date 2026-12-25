@@ -7,11 +7,32 @@ local tmp = os.tmpname()
 Config.path = tmp .. " reader's.netrc"
 local draft = tmp .. ".test"
 os.tmpname = function() return draft end
-local dialog, info, closed
+local dialog, info, closed, small
+local screen = {getHeight = function() return 1072 end}
+local function new(_, item) return item end
+package.loaded["device"] = {screen=screen}
+package.loaded["ui/geometry"] = {new=new}
+package.loaded["ui/widget/widget"] = {new=new}
+package.loaded["ffi/blitbuffer"] = {COLOR_WHITE=255}
+package.loaded["ui/widget/qrwidget"] = {new = function(_, item)
+    assert(item.width == item.height and item.width > 500 and item.scale_factor == 1)
+    assert(item.text == "https://reader.invalid:8443/pair/" .. string.rep("b",32))
+    return {image={getWidth=function() return math.floor(item.width/33)*33 end}}
+end}
+package.loaded["ui/widget/buttondialog"] = {new = function(_, item)
+    item.movable = {{getSize = function() return {h=230} end}}
+    item.getAddedWidgetAvailableWidth = function() return 697 end
+    item.addWidget = function(self, canvas) self.canvas = canvas end
+    return item
+end}
 package.loaded["ui/widget/infomessage"] = {new = function(_, item) return item end}
 package.loaded["ui/widget/confirmbox"] = {new = function(_, item) return item end}
 package.loaded["ui/widget/multiinputdialog"] = {new = function(_, item)
     dialog = item
+    if small then
+        item[1] = {dimen={h=250}}
+        item.dialog_frame = {getSize=function() return {h=80+#item.fields*80} end}
+    end
     item.onShowKeyboard = function() end
     item.getFields = function() return item.values end
     return item
@@ -39,6 +60,7 @@ package.loaded["ui/network/manager"] = {
     isConnected = function() assert(online) return online end,
 }
 local files, menu = {}, {}
+ui.setDirty = function(_, panel, kind) assert(panel.canvas and kind == "full") end
 ui.show = function(_, item) info = item end
 ui.close = function(_, item) closed = item end
 local open, remove, execute = io.open, os.remove, os.execute
@@ -70,36 +92,50 @@ plugin.ui = {menu = {registerToMainMenu = function(_, item) item:addToMainMenu(m
 assert(plugin.is_doc_only == false)
 plugin:init()
 plugin:init()
-local function tap(label)
-    for _, item in ipairs(menu.kindle_inbox.sub_item_table) do
-        if item.text == label then return item.callback() end
+local function button(panel, label)
+    for _, row in ipairs(panel.buttons) do
+        for _, b in ipairs(row) do if b.text == label then return b.callback end end
     end
-    error(label)
 end
 local function press(name)
-    for _, row in ipairs(dialog.buttons) do
-        for _, b in ipairs(row) do if b.text == name then return b.callback() end end
+    return assert(button(dialog, name), name)()
+end
+local function selectAction(name)
+    return assert(button(info, name), name)()
+end
+local function tap(label)
+    menu.kindle_inbox.callback()
+    if label == "Edit automatic delays" or label == "Edit download limits" or
+        label == "Turn off automatic downloads" or label == "Reset timing and limits" then
+        selectAction("Download settings · Auto on")
+    elseif label == "Sign out" or (label == "Sign in with password" and Config.load().host ~= "") then
+        selectAction("Change sign-in or sign out")
     end
-    error(name)
+    return selectAction(label)
 end
 local function edit(label, values, valid)
     tap(label)
     closed = nil
     dialog.values = values
-    press(label == "Pair with phone" and "Show QR code" or "Save")
+    press(label == "Sign in with phone (QR)" and "Show QR code" or "Save")
     assert((closed == dialog) == valid, label)
 end
 plugin:onResume()
 plugin:onNetworkConnected()
 assert(not next(callbacks))
+menu.kindle_inbox.callback()
+assert(info.title:find("Choose one") and #info.buttons == 3)
+assert(button(info, "Sign in with phone (QR)") and button(info, "Sign in with password"))
+assert(not button(info, "Download books now"))
 for _, host in ipairs({"http://bad", "a.org/path", "a:70000", "a:0", "a b", "user@place", "a;id"}) do
-    edit("Server and sign-in", {host, "kindle", "test_token"}, false)
+    edit("Sign in with password", {host, "kindle", "test_token"}, false)
 end
-edit("Server and sign-in", {"https://reader.invalid:8443/", "kindle", "test_token"}, true)
+edit("Sign in with password", {"https://reader.invalid:8443/", "kindle", "test_token"}, true)
 assert(dialog.fields[3].text_type == "password")
-edit("Server and sign-in", {"other.invalid", "kindle", ""}, false)
+assert(info.ok_text=="Download now" and info.text:find("Automatic downloads are on"))
+edit("Sign in with password", {"other.invalid", "kindle", ""}, false)
 assert(not dialog.fields[3].text)
-edit("Server and sign-in", {"reader.invalid", "kindle", ""}, false)
+edit("Sign in with password", {"reader.invalid", "kindle", ""}, false)
 edit("Folder and IPs", {"/books", "300.0.0.1", ""}, false)
 edit("Folder and IPs", {"/books/../plugins", "", ""}, false)
 edit("Folder and IPs", {"/My Books", "192.0.2.8", "192.0.2.8"}, false)
@@ -108,8 +144,11 @@ edit("Folder and IPs", {"/My Books", "192.0.2.8", "192.0.2.9"}, true)
 local c = Config.load()
 assert(c.host=="reader.invalid" and c.port==8443 and c.password=="test_token")
 assert(c.ip=="192.0.2.8" and c.folder=="/My Books" and c.fallback=="192.0.2.9")
-edit("Transfer limits", {"5","60","4"}, false)
-edit("Transfer limits", {"30","120","2"}, true)
+tap("Download settings · Auto on")
+assert(info.title:find("6s") and info.title:find("2s") and info.title:find("1s"))
+assert(info.title:find("3 books") and info.title:find("90s") and info.title:find("30s"))
+edit("Edit download limits", {"5","60","4"}, false)
+edit("Edit download limits", {"30","120","2"}, true)
 assert(Config.load().limit == 2)
 plugin:onResume()
 fire()
@@ -166,16 +205,24 @@ assert(runs == 6)
 plugin:onNetworkDisconnected()
 assert(not files[marker])
 files["/tmp/kindle-inbox.status"] = "Authentication failed"
-tap("Status")
-assert(info.text == "Authentication failed")
-edit("Event delays", {"0","20","0"}, true)
+menu.kindle_inbox.callback()
+assert(info.title:find("Authentication failed") and info.title:find("password"))
+assert(not button(info,"Status") and not button(info,"Finish pairing"))
+tap("Reset timing and limits")
+assert(info.ok_text=="Reset")
+info.ok_callback()
+assert(Config.load().limit == 3 and Config.load().budget == 90)
+assert(Config.load().ip=="192.0.2.8" and Config.load().folder == "/My Books")
+assert(files["/tmp/kindle-inbox.status"]=="Authentication failed")
+edit("Edit automatic delays", {"0","20","0"}, true)
 plugin:onCloseDocument()
 plugin:onResume()
 assert(not next(callbacks))
 plugin:onNetworkConnected()
 local _, delay = next(callbacks)
 assert(delay == 20)
-tap("Automatic checks")
+tap("Turn off automatic downloads")
+assert(info.title:find("Manual downloads only"))
 assert(not next(callbacks))
 plugin:onNetworkConnected()
 assert(not next(callbacks) and Config.load().automatic == 0)
@@ -188,9 +235,9 @@ package.loaded["ui/trapper"] = {
         return true, "Books received: 2\n"
     end,
 }
-tap("Check now")
+tap("Download books now")
 assert(runs==7 and info.text=="Books received: 2")
-tap("Forget server")
+tap("Sign out")
 info.ok_callback()
 assert(Config.load().host=="" and not files[marker])
 assert(not plugin.onPageUpdate and not next(callbacks))
@@ -199,7 +246,6 @@ print("Setup, credential handling, triggers, manual delivery and cancellation pa
 -- Pairing requires explicit phone approval. No device password in the URL or shell arguments.
 local link, secret = string.rep("b",32), string.rep("a",64)
 local calls, approved = 0, false
-package.loaded["ui/widget/qrmessage"] = {new = function(_, item) return item end}
 ui.nextTick = function(_, fn) fn() end
 package.loaded["ui/trapper"] = {
     wrap = function(_, fn) fn() end,
@@ -226,13 +272,13 @@ package.loaded["ui/trapper"] = {
     end,
 }
 -- A failed or cancelled test leaves the form, saved settings and queue alone.
-tap("Server and sign-in")
+tap("Sign in with password")
 dialog.values = {"reader.invalid:8443", "kindle", "bad"}
 press("Folder and IPs")
 dialog.values = {"/My Books", "192.0.2.8", "192.0.2.9"}
 press("Test connection")
 assert(info.text=="Authentication failed" and not open(draft) and Config.load().host=="")
-press("Sign-in")
+press("Password")
 assert(dialog.fields[3].text=="bad")
 dialog.values = {"reader.invalid:8443", "kindle", "test_token"}
 online=false
@@ -249,31 +295,73 @@ dialog.values={"/Something else", "", "192.0.2.9"}
 press("Test connection")
 assert(info.text:find("verified") and Config.load().folder=="/My Books")
 press("Cancel")
-tap("Test connection")
-assert(info.text:find("verified") and runs==7)
-tap("Forget server")
+files["/tmp/kindle-inbox.status"]="Books received: 2"
+tap("Test connection and show status")
+assert(info.text:find("verified") and info.text:find("Books received: 2") and runs==7)
+online=false
+tap("Test connection and show status")
+assert(info.text:find("Offline") and info.text:find("Books received: 2"))
+online=true
+tap("Sign out")
 info.ok_callback()
 calls=0
-edit("Pair with phone", {"http://wrong", "/Books", "", ""}, false)
+edit("Sign in with phone (QR)", {"http://wrong", "/Books", "", ""}, false)
 assert(calls == 0)
-tap("Pair with phone")
-dialog.values={"reader.invalid:8443","/Books","192.0.2.8","192.0.2.9"}
+small = true
+tap("Sign in with phone (QR)")
+assert(#dialog.fields==2)
+dialog.values={"reader.invalid:8443","/Books"}
+press("Next")
+dialog.values={"192.0.2.8","192.0.2.9"}
+press("Back")
+assert(dialog.fields[1].text=="reader.invalid:8443" and dialog.fields[2].text=="/Books")
+dialog.values={"reader.invalid:8443","/Books"}
+press("Next")
+assert(dialog.fields[1].text=="192.0.2.8" and dialog.fields[2].text=="192.0.2.9")
+dialog.values={"192.0.2.8","192.0.2.9"}
+small = false
 press("Test connection")
 assert(info.ok_text=="Show QR code" and info.text:find("Pairing available"))
 assert(calls==1 and not open(draft))
 info.ok_callback()
-assert(info.text == "https://reader.invalid:8443/pair/" .. link and info.title:find("012345"))
+local qr = info
+assert(qr.canvas and qr.title:find("012345") and not qr.title:find(secret))
 assert(not next(callbacks) and calls==2 and Config.load().host=="")
-info.dismiss_callback()
-assert(calls==3 and Config.load().host=="" and info.ok_text=="Try again")
+local rect, painted, inverted
+local surface = {
+    paintRect=function(_, x, y, w, h, color) rect={x,y,w,h,color} end,
+    blitFrom=function(_, _, x, y, _, _, w, h)
+        assert(w == h and w >= 500 and x >= 4*math.floor(w/33) and y >= 4*math.floor(w/33))
+        painted = true
+    end,
+    invertRect=function() inverted=true end,
+}
+qr.canvas:paintTo(surface,0,0)
+assert(rect[5]==255 and painted and not inverted)
+screen.night_mode=true
+qr.canvas:paintTo(surface,0,0)
+assert(inverted)
+assert(button(qr, "I approved"))()
+assert(calls==3 and Config.load().host=="" and info.text:find("Waiting for approval") and closed~=qr)
+assert(button(qr, "New code"))()
+assert(info.canvas and calls==4 and closed==qr)
+selectAction("Back")
+assert(dialog.fields[2].text=="/Books" and dialog.fields[4].text=="192.0.2.9")
+dialog.values={"reader.invalid:8443","/Books","192.0.2.8","192.0.2.9"}
+press("Show QR code")
 approved=true
-tap("Finish pairing")
+selectAction("I approved")
 local paired=Config.load()
 assert(paired.host=="reader.invalid" and paired.folder=="/Books" and paired.port==8443)
 assert(paired.user=="paired" and paired.password==secret and paired.ip=="192.0.2.8")
 assert(paired.fallback=="192.0.2.9" and info.ok_text=="Download now")
-assert(not next(callbacks) and calls==4 and not open(draft) and runs==7)
-tap("Forget server")
+assert(not next(callbacks) and calls==6 and not open(draft) and runs==7)
+menu.kindle_inbox.callback()
+assert(info.title:find("Signed in with phone") and button(info,"Folder and IPs"))
+tap("Sign in with password")
+assert(dialog.fields[2].text=="kindle" and not dialog.fields[3].text)
+assert(not button(dialog, "Folder and IPs"))
+tap("Sign out")
 info.ok_callback()
 assert(Config.load().host=="")
 -- Previously released settings have no fallback.

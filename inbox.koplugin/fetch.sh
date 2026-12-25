@@ -169,11 +169,12 @@ if "$interactive"; then
     esac
     case "$mode" in
         test)
-            printf '%s' "$body" | awk '
+            count=$(printf '%s' "$body" | awk '
                 NF != 3 || length($1) != 64 || $1 ~ /[^a-f0-9]/ || $2 !~ /^[0-9]+$/ ||
                     $3 !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/ {exit 1}
                 NR > 3 {exit 1}
-            ' || stop 'Unexpected inbox response'
+                END {print NR}
+            ') || stop 'Unexpected inbox response'
             result='Sign-in verified';;
         probe)
             case "$(printf '%s' "$body")" in pending|approved) ;; *) stop 'Unexpected pairing response';; esac
@@ -182,6 +183,15 @@ if "$interactive"; then
     esac
     if [ -z "$address" ]; then route=DNS; else route="$route IP ($address)"; fi
     printf '%s via %s.\n' "$result" "$route"
+    if [ "$mode" = test ]; then
+        # The server offers at most three at once, even for a longer queue.
+        case "$count" in
+            0) echo 'No books waiting.';;
+            1) echo '1 book waiting.';;
+            2) echo '2 books waiting.';;
+            3) echo 'At least 3 books waiting.';;
+        esac
+    fi
     exit 0
 fi
 
