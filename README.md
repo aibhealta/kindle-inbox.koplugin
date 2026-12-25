@@ -12,14 +12,26 @@ The target is a Kindle running KOReader with a POSIX shell, /proc/uptime, /proc/
 
 ## Set up
 
-### Connect and test (v1.2 or later)
+### Choose one sign-in method (v1.3 and later)
 
-Open **Kindle Inbox** in KOReader with Wi-Fi connected. Choose one sign-in method.
+Open **Kindle Inbox** in KOReader with Wi-Fi connected.
 
-- **Pair with phone** needs a server with phone approval. Enter the HTTPS hostname, download folder and any IP overrides. **Test connection** checks pairing availability. Choose **Show QR code**, scan it with your phone, verify the site address, sign in and enter the six digits displayed above the QR. Close the QR screen after approval. You can download now or later. Use **Finish pairing** to retry approval, or start over if the code expired.
-- **Server and sign-in** takes the HTTPS hostname, optional port (for example `books.example.org:8443`), device username and password. Use letters, digits or `._~-` in the credentials. Switch to **Folder and IPs** to adjust delivery without losing your entries. **Test connection** on either page checks your draft credentials against the pending list and offers **Save** on success. Errors leave your entries available to edit.
+- **Sign in with phone (QR)** requires a server with phone approval. Enter the HTTPS hostname, download folder and any IP overrides. Choose **Show QR code**. Scan with your phone, verify the site address, sign in and enter the six digits displayed above the QR. After approving on your phone, tap **I approved** on the reader. If the code expires, tap **New code**. **Back** returns to your entries.
+- **Sign in with password** takes the HTTPS hostname, optional port (for example `books.example.org:8443`), device username and password. Use letters, digits or `._~-` in the credentials. At first setup you can switch to **Folder and IPs** and back without losing your entries.
 
-The QR contains an approval link. The separate random device password stays on the reader. The plugin checks approval on dismissal or on request and never polls while waiting.
+**Test connection** in setup checks pairing availability or your draft credentials. You can proceed directly from the result. Errors keep your entries available to edit.
+
+The QR contains an approval link. The separate random device password stays on the reader. Pairing only makes requests on your taps and never polls while waiting.
+
+### After sign-in
+
+The inbox shows your sign-in method, server, destination and last download result. Opening the menu works offline.
+
+- **Download books now** checks the queue, downloads waiting books and shows the result. Tap the progress message to let it finish in the background.
+- **Test connection and show status** checks sign-in and shows the route that answered, waiting books and the last download result. The server offers up to three books per request, so three or more are shown as a lower bound. The test never downloads or acknowledges books.
+- **Folder and IPs** changes where you save books and how you reach the server.
+- **Download settings** shows the automatic download switch and the timing and limits already in effect.
+- **Change sign-in or sign out** lets you replace the current login or clear this reader’s settings.
 
 ### Folder and IPs
 
@@ -27,11 +39,11 @@ Set **Download folder** to your existing books directory before downloading. The
 
 When a connection fails before sending the request, the plugin tries the other address once within the same time budget. It remembers the last working route in temporary storage until reboot or a change of addresses. Authentication errors never trigger a second login. No extra idle requests are made.
 
-**Test connection** shows which route answered. It never downloads or acknowledges a book. **Check now** performs a real delivery and shows the result directly. Tap the progress message to let it finish in the background. **Status** retains the last delivery result.
-
-Settings stay on the reader in `settings/kindle-inbox.netrc`, separate from the plugin. The file contains a plaintext device password. Keep it out of shared backups and screenshots. A blank password field retains the saved password only for the same server, port and username. **Forget server** removes the settings and leaves downloaded books alone.
+Settings stay on the reader in `settings/kindle-inbox.netrc`, separate from the plugin. The file contains a plaintext device password. Keep it out of shared backups and screenshots. A blank password field retains the saved password only for the same server, port and username. **Sign out** removes the settings and leaves downloaded books alone.
 
 ## Timing and transfers
+
+Automatic downloads start enabled. These defaults apply immediately unless you change them. **Reset timing and limits** restores the values below and preserves your automatic download switch.
 
 | Setting | Default | Range |
 | --- | --- | --- |
@@ -42,7 +54,7 @@ Settings stay on the reader in `settings/kindle-inbox.netrc`, separate from the 
 | Network time budget per check | 90 seconds | 10–300 |
 | Books per check | 3 | 1–3 |
 
-Set any event delay to zero to disable that trigger. Turn off **Automatic checks** for manual delivery only. A reconnect can retry a failed wake check during cooldown. No timer polls for new books.
+Set any event delay to zero to disable that trigger. Choose **Turn off automatic downloads** for manual delivery only. A reconnect can retry a failed wake check during cooldown. No timer polls for new books.
 
 The download runs outside the reader UI. Each book is checked for length and SHA-256 before being moved into place. An interrupted file restarts on the next check. If a receipt is lost, the client verifies the existing file and retries the receipt. It leaves conflicting files untouched. Keep the destination dedicated to books. Use only a trusted server and content you have permission to receive.
 
@@ -64,7 +76,7 @@ All pairing responses must use HTTPS and disable caching. For **POST /pair/start
 
 Serve an authenticated owner-only page at **/pair/{id}**. Require an explicit same-origin POST with the correct code. Limit guessing, expire requests within five minutes, and never return the credential to the phone. Bind approval to that exact pending device. The reference flow replaces the last paired device when approving a new one. Support revocation on the server.
 
-**GET /pair/status/{id}** returns the single word `approved` for the active ID, otherwise `pending`. The reader then uses HTTP Basic with username `paired` and the original device credential. Forgetting settings locally does not revoke a server login.
+**GET /pair/status/{id}** returns the single word `approved` for the active ID, otherwise `pending`. The reader then uses HTTP Basic with username `paired` and the original device credential. Signing out locally does not revoke a server login.
 
 ## Development
 
