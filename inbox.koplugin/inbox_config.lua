@@ -44,6 +44,10 @@ function Config.endpoint(s)
     if p >= 1 and p <= 65535 then return h, p end
 end
 
+function Config.validFolder(path)
+    return path:match("^/.+") and not path:find("%c") and not (path .. "/"):find("/%.%./")
+end
+
 function Config.validate(c)
     for k, range in pairs(ranges) do
         local v = tostring(c[k])
@@ -61,7 +65,7 @@ function Config.validate(c)
         if not ipv4(c.fallback) then return nil, "Enter a fallback IPv4 address or leave it blank." end
         if c.fallback == c.ip then return nil, "Use a different IP for fallback." end
     end
-    if not c.folder:match("^/.+") or c.folder:find("%c") or (c.folder .. "/"):find("/%.%./") then
+    if not Config.validFolder(c.folder) then
         return nil, "Use an absolute download folder without '..' segments."
     end
     return c

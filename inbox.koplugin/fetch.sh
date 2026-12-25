@@ -8,13 +8,13 @@ session=${1:?missing session}
 mode=${5:-auto}
 interactive=false
 case "$mode" in
-    test|probe|start|finish) interactive=true;;
-    manual|auto) ;;
+    test|probe|start|finish|history) interactive=true;;
+    manual|auto|resend) ;;
     *) exit 2;;
 esac
 status() {
     if ! "$interactive"; then printf '%s\n' "$1" > "$runtime.status"; fi
-    if [ "$mode" = manual ] && [ "$1" != 'Checking inbox' ]; then printf '%s\n' "$1"; fi
+    if { [ "$mode" = manual ] || [ "$mode" = resend ]; } && [ "$1" != 'Checking inbox' ]; then printf '%s\n' "$1"; fi
     if "$interactive"; then printf 'Error: %s\n' "$1"; fi
 }
 stop() { status "$1"; exit "${2:-2}"; }
@@ -159,6 +159,11 @@ request() {
 # Setup never enters the delivery loop or writes to the user's book folder.
 if "$interactive"; then
     case "$mode" in
+        history)
+            case "${6:-}" in ""|*[!0-9]*) stop 'Invalid history offset';; esac
+            request "history?offset=$6" - 12 16384 GET 200 || stop 'History unavailable. Update the server.'
+            if [ -z "$body" ]; then echo empty; else printf '%s' "$body"; fi
+            exit 0;;
         test) request pending - 12 4096 GET 200 || stop 'Inbox endpoint missing';;
         probe) request pair/status/00000000000000000000000000000000 - 12 512 GET 200 || stop 'Pairing unavailable';;
         start) request pair/start - 12 512 POST 200 || stop 'Pairing unavailable';;
@@ -215,6 +220,7 @@ deliver() {
     final=$dest/$name
     if [ -e "$final" ] || [ -L "$final" ]; then
         [ -f "$final" ] && [ ! -L "$final" ] && verify "$final" || return 1
+        existing=1
     else
         free=$(df -Pk "$dest" | awk 'END {print $4}')
         [ "$free" -gt $((size / 1024 + 8192)) ] || { issue='Low storage'; return 1; }
@@ -226,7 +232,16 @@ deliver() {
     request "ack/$id" /dev/null 10 1024 POST 204
 }
 
-request pending "$queue" 12 4096 GET 200 || stop 'Inbox endpoint missing'
+existing=0
+if [ "$mode" = resend ]; then
+    case "${6:-}" in ""|*[!0-9a-f]*) stop 'Invalid book ID';; esac
+    [ "${#6}" -eq 64 ] || stop 'Invalid book ID'
+    request "resend/$6" "$queue" 12 4096 POST 200 || stop 'Archive copy unavailable'
+    awk -v id="$6" 'NR != 1 || $1 != id {exit 1} END {if (NR != 1) exit 1}' "$queue" ||
+        stop 'Unexpected redownload response'
+else
+    request pending "$queue" 12 4096 GET 200 || stop 'Inbox endpoint missing'
+fi
 attempts=0
 failed=0
 issue='Book missing, conflicting or damaged'
@@ -237,5 +252,9 @@ while read -r id size name extra; do
     deliver || { failed=1; rm -f "$part"; }
 done < "$queue"
 [ "$failed" -eq 0 ] || stop "$issue" 1
+if [ "$mode" = resend ]; then
+    if [ "$existing" = 1 ]; then status 'Already downloaded. File verified.'; else status 'Book downloaded again.'; fi
+    exit 0
+fi
 printf '%s-%s\n' "$session" "${2:-0}" > "$runtime.ok"
 if [ "$attempts" -eq 0 ]; then status 'Inbox empty'; else status "Books received: $attempts"; fi

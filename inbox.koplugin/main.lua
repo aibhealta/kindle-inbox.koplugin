@@ -44,7 +44,7 @@ local function run(args, title, callback, cleanup, failed)
     end)
 end
 
-local function check()
+local function check(redownload)
     local kind = queued
     queued = false
     if asleep or cfg.host == "" then return end
@@ -77,7 +77,8 @@ local function check()
     last = now
     local args = {script, session, tostring(now), previous, Config.path}
     if kind == "manual" then
-        args[6] = "manual"
+        args[6] = redownload and "resend" or "manual"
+        args[7] = redownload
         local token = session
         run(args, "Downloading books… Tap to hide.", function(result)
             if session == token then message(result) end
@@ -87,10 +88,14 @@ local function check()
     end
 end
 
-local function checkNow()
+local function download(digest)
     if queued then UI:unschedule(check) end
     queued = "manual"
-    check()
+    check(digest)
+end
+
+local function checkNow()
+    download()
 end
 
 local function invalidate()
@@ -196,25 +201,6 @@ local function saveForm(c, dialog)
     end
 end
 
--- Construct each screen from the current settings when it opens.
-local function panel(title, rows)
-    local dialog
-    local buttons = {}
-    for i, row in ipairs(rows) do
-        buttons[i] = {}
-        for j, item in ipairs(row) do
-            buttons[i][j] = {text = item[1], callback = function()
-                UI:close(dialog)
-                if item[2] then item[2]() end
-            end}
-        end
-    end
-    dialog = require("ui/widget/buttondialog"):new{
-        title = title, title_align = "center", buttons = buttons,
-    }
-    UI:show(dialog)
-end
-
 local function lastDownload()
     return "Last download check\n" .. (problem or readLine("/tmp/kindle-inbox.status")
         or "No check since setup or restart.")
@@ -239,7 +225,7 @@ local function setupRequest(c, mode, callback, id, failed)
     local created, path = pcall(os.tmpname)
     if not created or not path then failed("Cannot create temporary settings.") return end
     local draft = Config.copy(c)
-    if mode ~= "test" then draft.password = "unused" end
+    if mode ~= "test" and mode ~= "history" then draft.password = "unused" end
     local ok, reason = Config.save(draft, path)
     if not ok then os.remove(path) failed(reason) return end
     local title = (mode == "test" or mode == "probe") and "Testing connection…" or "Contacting inbox…"
@@ -345,9 +331,44 @@ local function endpointField(host)
     return { description = "HTTPS server", text = host, hint = "books.example.org" }
 end
 
-local function deliveryFields(c)
+local function chooseFolder()
+    local PathChooser = require("ui/widget/pathchooser")
+    local lfs = require("libs/libkoreader-lfs")
+    -- The default Inbox may not exist before the first successful download.
+    local path = cfg.folder
+    while path ~= "/" and lfs.attributes(path, "mode") ~= "directory" do
+        path = path:match("^(.+)/[^/]*$") or "/"
+    end
+    UI:show(PathChooser:new{
+        title = "Download folder", path = path,
+        select_directory = true, select_file = false, show_files = false,
+        -- Make the native current-folder row work with a tap as well as a hold.
+        genItemTableFromPath = function(self, dir)
+            local rows = PathChooser.genItemTableFromPath(self, dir)
+            if rows[1] and rows[1].path == dir .. "/." then
+                rows[1].text = "Select this folder"
+            end
+            return rows
+        end,
+        onMenuSelect = function(self, item)
+            if item.path:sub(-2) == "/." then return self:onMenuHold(item) end
+            return PathChooser.onMenuSelect(self, item)
+        end,
+        onConfirm = function(folder)
+            local c = Config.copy(cfg)
+            c.folder = folder
+            if not configured() then
+                if not Config.validFolder(folder) then message("Choose a folder below the root.") return end
+                cfg = c -- Saved with the first successful sign-in.
+            else
+                save(c)
+            end
+        end,
+    })
+end
+
+local function addressFields(c)
     return {
-        { description = "Download folder", text = c.folder },
         { description = "Primary IPv4 (optional)", text = c.ip, hint = "Use DNS" },
         { description = "Fallback IPv4 (optional)", text = c.fallback, hint = "None" },
     }
@@ -355,13 +376,13 @@ end
 
 pair = function(draft)
     draft = draft or cfg
-    local fields = deliveryFields(draft)
+    local fields = addressFields(draft)
     table.insert(fields, 1, endpointField(draft.host ~= "" and origin(draft) or ""))
     edit("Sign in with phone", fields, function(v)
         local c = Config.copy(cfg)
         c.host, c.port = Config.endpoint(v[1])
         if not c.host then return nil, "Enter an HTTPS hostname and optional port." end
-        c.folder, c.ip, c.fallback = v[2], v[3], v[4]
+        c.ip, c.fallback = v[2], v[3]
         c.user, c.password = "paired", "pending"
         return c
     end, {{"Show QR code", showQR}, {"Test connection", function(c, dialog) test(c, dialog, true) end}})
@@ -373,10 +394,10 @@ local function passwordSetup()
     local draft = Config.copy(cfg)
     local host = draft.host .. (draft.port == 443 and "" or ":" .. draft.port)
     local username, password = draft.user == "paired" and Config.defaults.user or draft.user, ""
-    local function page(folder)
+    local function page(addresses)
         local function read(v)
-            if folder then
-                draft.folder, draft.ip, draft.fallback = v[1], v[2], v[3]
+            if addresses then
+                draft.ip, draft.fallback = v[1], v[2]
             else
                 host, username, password = v[1], v[2], v[3]
             end
@@ -396,7 +417,7 @@ local function passwordSetup()
                 fn(c, dialog)
             end
         end
-        local fields = folder and deliveryFields(draft) or {
+        local fields = addresses and addressFields(draft) or {
             endpointField(host),
             { description = "Device username", text = username },
             { description = "Device password", text_type = "password", text = password ~= "" and password or nil,
@@ -404,20 +425,20 @@ local function passwordSetup()
         }
         local actions = {{"Save", submit(saveForm)}, {"Test connection", submit(test)}}
         if not configured() then
-            actions[3] = {folder and "Password" or "Folder and IPs", function(_, dialog)
+            actions[3] = {addresses and "Password" or "Server IPs", function(_, dialog)
                 UI:close(dialog)
-                page(not folder)
+                page(not addresses)
             end}
         end
-        edit(folder and "Folder and IPs" or "Sign in with password", fields, read, actions)
+        edit(addresses and "Server IPs" or "Sign in with password", fields, read, actions)
     end
     page(false)
 end
 
-local function delivery()
-    edit("Folder and IPs", deliveryFields(cfg), function(v)
+local function editAddresses()
+    edit("Server IPs", addressFields(cfg), function(v)
         local c = Config.copy(cfg)
-        c.folder, c.ip, c.fallback = v[1], v[2], v[3]
+        c.ip, c.fallback = v[1], v[2]
         return c
     end, {{"Save", saveForm}, {"Test connection", test}})
 end
@@ -436,21 +457,7 @@ local function signOut()
     })
 end
 
-local function signIn()
-    local rows = {
-        {{"Sign in with phone (QR)", pair}},
-        {{"Sign in with password", passwordSetup}},
-    }
-    if configured() then table.insert(rows, {{"Sign out", signOut}}) end
-    table.insert(rows, {{"Cancel"}})
-    panel((problem and not configured() and problem .. "\n\n" or "")
-        .. "Kindle Inbox\nChoose one sign-in method.", rows)
-end
-
 local function settings()
-    local function change(c)
-        if save(c) then settings() end
-    end
     local function numbers(title, keys, labels)
         local fields = {}
         for i, key in ipairs(keys) do
@@ -462,62 +469,113 @@ local function settings()
             for i, key in ipairs(keys) do c[key] = values[i] end
             return c
         end, {{"Save", function(c, dialog)
-            if save(c) then UI:close(dialog) settings() end
+            if save(c) then UI:close(dialog) end
         end}})
     end
-    local automatic = cfg.automatic == 1
     local function delay(n) return n == 0 and "off" or n .. "s" end
-    local title = automatic and ("Automatic downloads on\nStart or wake " .. delay(cfg.wake)
-        .. " · Reconnect " .. delay(cfg.connect) .. "\nBook close " .. delay(cfg.close)
-        .. " · Cooldown " .. cfg.cooldown .. "s") or "Automatic downloads off\nManual downloads only"
-    if automatic and cfg.wake + cfg.connect + cfg.close == 0 then
-        title = "No automatic triggers active. Set a delay above zero to enable one."
-    end
-    title = title .. "\nUp to " .. cfg.limit .. (cfg.limit == 1 and " book" or " books")
-        .. " in " .. cfg.budget .. "s per check.\nDefaults apply until you change them."
-    panel(title, {
-        {{automatic and "Turn off automatic downloads" or "Turn on automatic downloads", function()
-            local c = Config.copy(cfg)
-            c.automatic = 1 - c.automatic
-            change(c)
-        end}},
-        {{"Edit automatic delays", function()
-            numbers("Seconds (0 turns a trigger off)", {"wake", "connect", "close"},
-                {"Start or wake", "Wi-Fi reconnect", "Book close"})
-        end}},
-        {{"Edit download limits", function()
-            numbers("Download limits", {"cooldown", "budget", "limit"},
-                {"Auto cooldown, seconds", "Time per check, seconds", "Books per check, 1–3"})
-        end}},
-        {{"Reset timing and limits", function()
-            UI:show(require("ui/widget/confirmbox"):new{
-                text = "Restore the default delays and download limits? Your sign-in, folder and automatic download switch will stay the same.",
-                ok_text = "Reset", ok_callback = function()
-                    local c = Config.copy(cfg)
-                    for _, k in ipairs({"wake", "connect", "close", "cooldown", "budget", "limit"}) do
-                        c[k] = Config.defaults[k]
-                    end
-                    change(c)
-                end,
-                cancel_callback = settings,
-            })
-        end}},
-        {{"Done"}},
-    })
+    return {
+        { text = "Automatic downloads", checked_func = function() return cfg.automatic == 1 end,
+          callback = function()
+              local c = Config.copy(cfg)
+              c.automatic = 1 - c.automatic
+              save(c)
+          end },
+        { text_func = function()
+              if cfg.wake + cfg.connect + cfg.close == 0 then return "Download delays: all off" end
+              return "Download delays: wake " .. delay(cfg.wake) .. ", Wi-Fi " .. delay(cfg.connect)
+                  .. ", close " .. delay(cfg.close)
+          end, help_text = "Start or wake / Wi-Fi reconnect / book close. Set a delay to zero to disable it.",
+          callback = function()
+              numbers("Seconds (0 turns a trigger off)", {"wake", "connect", "close"},
+                  {"Start or wake", "Wi-Fi reconnect", "Book close"})
+          end },
+        { text_func = function()
+              return "Limits: " .. cfg.limit .. (cfg.limit == 1 and " book" or " books")
+                  .. " in " .. cfg.budget .. "s · " .. cfg.cooldown .. "s cooldown"
+          end, callback = function()
+              numbers("Download limits", {"cooldown", "budget", "limit"},
+                  {"Auto cooldown, seconds", "Time per check, seconds", "Books per check, 1–3"})
+          end, separator = true },
+        { text = "Reset timing and limits", callback = function()
+              UI:show(require("ui/widget/confirmbox"):new{
+                  text = "Restore the default delays and download limits? Your sign-in, folder and automatic download switch will stay the same.",
+                  ok_text = "Reset", ok_callback = function()
+                      local c = Config.copy(cfg)
+                      for _, k in ipairs({"wake", "connect", "close", "cooldown", "budget", "limit"}) do
+                          c[k] = Config.defaults[k]
+                      end
+                      save(c)
+                  end,
+              })
+          end },
+    }
 end
 
-local function openInbox()
-    if not configured() then signIn() return end
+local function history(offset)
+    local account = cfg
+    setupRequest(account, "history", function(result)
+        if account ~= cfg then return end
+        if result == "empty" then message("No previous downloads.") return end
+        local menu
+        local rows = {}
+        for line in result:gmatch("[^\n]+") do
+            local digest, available, name = line:match("^([a-f0-9]+) ([01]) ([%w_.%-]+)$")
+            local more = line:match("^more (%d+)$")
+            if more then
+                table.insert(rows, {text = "Older downloads…", callback = function()
+                    UI:close(menu)
+                    history(more)
+                end})
+            elseif digest and #digest == 64 then
+                local title = name:gsub("%-" .. digest:sub(1,16) .. "%.", "."):gsub("_", " ")
+                table.insert(rows, {text = title, mandatory = available == "0" and "Unavailable" or nil,
+                    callback = function()
+                        if available == "0" then message("No verified archive copy is available.") return end
+                        UI:show(require("ui/widget/confirmbox"):new{
+                            text = "Download " .. title .. " again to " .. account.folder
+                                .. "?\n\nExisting files will be kept.",
+                            ok_text = "Download again", ok_callback = function()
+                                UI:close(menu)
+                                if account == cfg then download(digest) end
+                            end,
+                        })
+                    end})
+            else
+                message("Unexpected download history response.")
+                return
+            end
+        end
+        menu = require("ui/widget/menu"):new{title = "Download history", item_table = rows}
+        UI:show(menu)
+    end, offset or "0")
+end
+
+local function inboxMenu()
+    local account = {
+        { text = "Sign in with phone (QR)", callback = function() pair() end },
+        { text = "Sign in with password", callback = passwordSetup },
+    }
+    local folder = { text_func = function() return "Download folder: " .. cfg.folder end,
+                     callback = chooseFolder }
+    if not configured() then
+        table.insert(account, 1, folder)
+        if problem then
+            table.insert(account, {text = "Settings error", callback = function() message(problem) end})
+        end
+        return account
+    end
+    table.insert(account, {text = "Server IPs", callback = editAddresses, separator = true})
+    table.insert(account, {text = "Sign out", callback = signOut})
     local method = cfg.user == "paired" and "phone" or "password"
-    panel("Signed in with " .. method .. " · " .. cfg.host .. "\n" .. cfg.folder
-        .. "\n\n" .. lastDownload(), {
-        {{"Download books now", checkNow}},
-        {{"Test connection and show status", function() test(Config.copy(cfg)) end}},
-        {{"Folder and IPs", delivery}},
-        {{"Download settings · Auto " .. (cfg.automatic == 1 and "on" or "off"), settings}},
-        {{"Change sign-in or sign out", signIn}},
-        {{"Close"}},
-    })
+    return {
+        { text = "Download books now", callback = checkNow },
+        { text = "Download history", callback = function() history() end },
+        { text = "Last download check", callback = function() message(lastDownload()) end },
+        { text = "Test connection", callback = function() test(Config.copy(cfg)) end, separator = true },
+        folder,
+        { text = "Download settings", sub_item_table = settings() },
+        { text = "Account and server: " .. cfg.host .. " (" .. method .. ")", sub_item_table = account },
+    }
 end
 
 function Inbox:init()
@@ -529,7 +587,7 @@ function Inbox:init()
 end
 
 function Inbox:addToMainMenu(items)
-    items.kindle_inbox = {text = "Kindle Inbox", callback = openInbox}
+    items.kindle_inbox = {text = "Kindle Inbox", sub_item_table_func = inboxMenu}
 end
 
 function Inbox:onResume()

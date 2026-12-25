@@ -103,15 +103,41 @@ end
 local function selectAction(name)
     return assert(button(info, name), name)()
 end
-local function tap(label)
-    menu.kindle_inbox.callback()
-    if label == "Edit automatic delays" or label == "Edit download limits" or
-        label == "Turn off automatic downloads" or label == "Reset timing and limits" then
-        selectAction("Download settings · Auto on")
-    elseif label == "Sign out" or (label == "Sign in with password" and Config.load().host ~= "") then
-        selectAction("Change sign-in or sign out")
+local function entry(items, label)
+    for _, item in ipairs(items) do
+        local text = item.text_func and item.text_func() or item.text
+        if text == label or text:sub(1, #label+1) == label .. ":" then return item, text end
     end
-    return selectAction(label)
+end
+local function inbox()
+    return menu.kindle_inbox.sub_item_table_func()
+end
+local function tap(label)
+    local rows = inbox()
+    local item = entry(rows, label)
+    if not item then
+        local group = (label == "Download delays" or label == "Limits" or
+            label == "Automatic downloads" or label == "Reset timing and limits")
+            and "Download settings" or "Account and server"
+        item = entry(assert(entry(rows, group)).sub_item_table, label)
+    end
+    return assert(item, label).callback({}) -- KOReader passes its menu to callbacks.
+end
+package.loaded["libs/libkoreader-lfs"] = {attributes = function(path, what)
+    assert(what == "mode")
+    if path ~= Config.defaults.folder then return "directory" end
+end}
+package.loaded["ui/widget/pathchooser"] = {
+    new = new,
+    genItemTableFromPath = function(_, dir)
+        return {{path=dir .. "/."}, {path=dir .. "/Books"}}
+    end,
+    onMenuSelect = function(self, item) self.path = item.path end,
+}
+local function choose(path)
+    tap("Download folder")
+    assert(info.select_directory and not info.select_file and not info.show_files)
+    info.onConfirm(path)
 end
 local function edit(label, values, valid)
     tap(label)
@@ -123,10 +149,22 @@ end
 plugin:onResume()
 plugin:onNetworkConnected()
 assert(not next(callbacks))
-menu.kindle_inbox.callback()
-assert(info.title:find("Choose one") and #info.buttons == 3)
-assert(button(info, "Sign in with phone (QR)") and button(info, "Sign in with password"))
-assert(not button(info, "Download books now"))
+assert(not menu.kindle_inbox.callback)
+assert(#inbox() == 3 and entry(inbox(), "Sign in with phone (QR)") and entry(inbox(), "Sign in with password"))
+assert(not entry(inbox(), "Download books now"))
+tap("Download folder")
+assert(info.path == "/mnt/us/documents")
+local rows = info:genItemTableFromPath(info.path)
+info:onMenuSelect(rows[2])
+assert(info.path == "/mnt/us/documents/Books")
+rows = info:genItemTableFromPath(info.path)
+assert(rows[1].text == "Select this folder")
+info.onMenuHold = function(self, row)
+    assert(row.path == self.path .. "/.")
+    self.onConfirm(self.path)
+end
+info:onMenuSelect(rows[1])
+assert(Config.load().host == "" and not open(Config.path))
 for _, host in ipairs({"http://bad", "a.org/path", "a:70000", "a:0", "a b", "user@place", "a;id"}) do
     edit("Sign in with password", {host, "kindle", "test_token"}, false)
 end
@@ -136,19 +174,26 @@ assert(info.ok_text=="Download now" and info.text:find("Automatic downloads are 
 edit("Sign in with password", {"other.invalid", "kindle", ""}, false)
 assert(not dialog.fields[3].text)
 edit("Sign in with password", {"reader.invalid", "kindle", ""}, false)
-edit("Folder and IPs", {"/books", "300.0.0.1", ""}, false)
-edit("Folder and IPs", {"/books/../plugins", "", ""}, false)
-edit("Folder and IPs", {"/My Books", "192.0.2.8", "192.0.2.8"}, false)
-edit("Folder and IPs", {"/My Books", "", "999.1.1.1"}, false)
-edit("Folder and IPs", {"/My Books", "192.0.2.8", "192.0.2.9"}, true)
+assert(Config.load().folder == "/mnt/us/documents/Books")
+tap("Download folder") -- dismiss without choosing
+assert(info.path == Config.load().folder)
+choose("/books/../plugins")
+assert(Config.load().folder == "/mnt/us/documents/Books")
+choose("/My Books")
+edit("Server IPs", {"300.0.0.1", ""}, false)
+edit("Server IPs", {"192.0.2.8", "192.0.2.8"}, false)
+edit("Server IPs", {"", "999.1.1.1"}, false)
+edit("Server IPs", {"192.0.2.8", "192.0.2.9"}, true)
 local c = Config.load()
 assert(c.host=="reader.invalid" and c.port==8443 and c.password=="test_token")
 assert(c.ip=="192.0.2.8" and c.folder=="/My Books" and c.fallback=="192.0.2.9")
-tap("Download settings · Auto on")
-assert(info.title:find("6s") and info.title:find("2s") and info.title:find("1s"))
-assert(info.title:find("3 books") and info.title:find("90s") and info.title:find("30s"))
-edit("Edit download limits", {"5","60","4"}, false)
-edit("Edit download limits", {"30","120","2"}, true)
+local settings = entry(inbox(), "Download settings").sub_item_table
+local _, delays = entry(settings, "Download delays")
+local _, limits = entry(settings, "Limits")
+assert(delays:find("6s") and delays:find("2s") and delays:find("1s"))
+assert(limits:find("3 books") and limits:find("90s") and limits:find("30s"))
+edit("Limits", {"5","60","4"}, false)
+edit("Limits", {"30","120","2"}, true)
 assert(Config.load().limit == 2)
 plugin:onResume()
 fire()
@@ -205,24 +250,24 @@ assert(runs == 6)
 plugin:onNetworkDisconnected()
 assert(not files[marker])
 files["/tmp/kindle-inbox.status"] = "Authentication failed"
-menu.kindle_inbox.callback()
-assert(info.title:find("Authentication failed") and info.title:find("password"))
-assert(not button(info,"Status") and not button(info,"Finish pairing"))
+tap("Last download check")
+assert(info.text:find("Authentication failed"))
+assert(entry(inbox(), "Account and server").text:find("password"))
 tap("Reset timing and limits")
 assert(info.ok_text=="Reset")
 info.ok_callback()
 assert(Config.load().limit == 3 and Config.load().budget == 90)
 assert(Config.load().ip=="192.0.2.8" and Config.load().folder == "/My Books")
 assert(files["/tmp/kindle-inbox.status"]=="Authentication failed")
-edit("Edit automatic delays", {"0","20","0"}, true)
+edit("Download delays", {"0","20","0"}, true)
 plugin:onCloseDocument()
 plugin:onResume()
 assert(not next(callbacks))
 plugin:onNetworkConnected()
 local _, delay = next(callbacks)
 assert(delay == 20)
-tap("Turn off automatic downloads")
-assert(info.title:find("Manual downloads only"))
+tap("Automatic downloads")
+assert(not entry(settings, "Automatic downloads").checked_func())
 assert(not next(callbacks))
 plugin:onNetworkConnected()
 assert(not next(callbacks) and Config.load().automatic == 0)
@@ -237,6 +282,34 @@ package.loaded["ui/trapper"] = {
 }
 tap("Download books now")
 assert(runs==7 and info.text=="Books received: 2")
+package.loaded["ui/widget/menu"] = {new = new}
+local book = string.rep("c",64)
+local resend = 0
+package.loaded["ui/trapper"].dismissablePopen = function(_, cmd)
+    if cmd:find("'history'",1,true) then
+        local f = assert(open(draft))
+        assert(f:read("*a"):find("password test_token", 1, true))
+        f:close()
+        if cmd:find("'40'",1,true) then return true, "empty" end
+        return true, book .. " 1 Test_Book-" .. book:sub(1,16) .. ".epub\n" ..
+            string.rep("d",64) .. " 0 Another.epub\nmore 40\n"
+    end
+    assert(cmd:find("'resend' '" .. book .. "'", 1, true))
+    resend = resend + 1
+    return true, "Book downloaded again."
+end
+tap("Download history")
+local history = info.item_table
+assert(history[1].text == "Test Book.epub" and not open(draft))
+history[2].callback()
+assert(info.text:find("No verified") and resend == 0)
+history[3].callback()
+assert(info.text:find("No previous"))
+tap("Download history")
+info.item_table[1].callback()
+assert(info.text:find("/My Books") and resend == 0)
+info.ok_callback()
+assert(info.text == "Book downloaded again." and resend == 1)
 tap("Sign out")
 info.ok_callback()
 assert(Config.load().host=="" and not files[marker])
@@ -272,10 +345,11 @@ package.loaded["ui/trapper"] = {
     end,
 }
 -- A failed or cancelled test leaves the form, saved settings and queue alone.
+choose("/My Books")
 tap("Sign in with password")
 dialog.values = {"reader.invalid:8443", "kindle", "bad"}
-press("Folder and IPs")
-dialog.values = {"/My Books", "192.0.2.8", "192.0.2.9"}
+press("Server IPs")
+dialog.values = {"192.0.2.8", "192.0.2.9"}
 press("Test connection")
 assert(info.text=="Authentication failed" and not open(draft) and Config.load().host=="")
 press("Password")
@@ -290,35 +364,38 @@ assert(info.text:find("fallback") and info.ok_text=="Save" and Config.load().hos
 assert(not open(draft))
 info.ok_callback()
 assert(Config.load().folder=="/My Books" and Config.load().fallback=="192.0.2.9")
-tap("Folder and IPs")
-dialog.values={"/Something else", "", "192.0.2.9"}
+tap("Server IPs")
+dialog.values={"", "192.0.2.9"}
 press("Test connection")
 assert(info.text:find("verified") and Config.load().folder=="/My Books")
 press("Cancel")
 files["/tmp/kindle-inbox.status"]="Books received: 2"
-tap("Test connection and show status")
+tap("Test connection")
 assert(info.text:find("verified") and info.text:find("Books received: 2") and runs==7)
 online=false
-tap("Test connection and show status")
+tap("Test connection")
 assert(info.text:find("Offline") and info.text:find("Books received: 2"))
 online=true
 tap("Sign out")
 info.ok_callback()
 calls=0
-edit("Sign in with phone (QR)", {"http://wrong", "/Books", "", ""}, false)
+choose("/Books")
+edit("Sign in with phone (QR)", {"http://wrong", "", ""}, false)
 assert(calls == 0)
 small = true
 tap("Sign in with phone (QR)")
-assert(#dialog.fields==2)
-dialog.values={"reader.invalid:8443","/Books"}
+assert(#dialog.fields==1)
+dialog.values={"reader.invalid:8443"}
 press("Next")
-dialog.values={"192.0.2.8","192.0.2.9"}
+dialog.values={"192.0.2.8"}
 press("Back")
-assert(dialog.fields[1].text=="reader.invalid:8443" and dialog.fields[2].text=="/Books")
-dialog.values={"reader.invalid:8443","/Books"}
+assert(dialog.fields[1].text=="reader.invalid:8443")
+dialog.values={"reader.invalid:8443"}
 press("Next")
-assert(dialog.fields[1].text=="192.0.2.8" and dialog.fields[2].text=="192.0.2.9")
-dialog.values={"192.0.2.8","192.0.2.9"}
+assert(dialog.fields[1].text=="192.0.2.8")
+dialog.values={"192.0.2.8"}
+press("Next")
+dialog.values={"192.0.2.9"}
 small = false
 press("Test connection")
 assert(info.ok_text=="Show QR code" and info.text:find("Pairing available"))
@@ -346,8 +423,8 @@ assert(calls==3 and Config.load().host=="" and info.text:find("Waiting for appro
 assert(button(qr, "New code"))()
 assert(info.canvas and calls==4 and closed==qr)
 selectAction("Back")
-assert(dialog.fields[2].text=="/Books" and dialog.fields[4].text=="192.0.2.9")
-dialog.values={"reader.invalid:8443","/Books","192.0.2.8","192.0.2.9"}
+assert(dialog.fields[2].text=="192.0.2.8" and dialog.fields[3].text=="192.0.2.9")
+dialog.values={"reader.invalid:8443","192.0.2.8","192.0.2.9"}
 press("Show QR code")
 approved=true
 selectAction("I approved")
@@ -356,11 +433,11 @@ assert(paired.host=="reader.invalid" and paired.folder=="/Books" and paired.port
 assert(paired.user=="paired" and paired.password==secret and paired.ip=="192.0.2.8")
 assert(paired.fallback=="192.0.2.9" and info.ok_text=="Download now")
 assert(not next(callbacks) and calls==6 and not open(draft) and runs==7)
-menu.kindle_inbox.callback()
-assert(info.title:find("Signed in with phone") and button(info,"Folder and IPs"))
+assert(entry(inbox(), "Account and server").text:find("phone"))
+assert(entry(inbox(), "Download folder").text_func():find("/Books"))
 tap("Sign in with password")
 assert(dialog.fields[2].text=="kindle" and not dialog.fields[3].text)
-assert(not button(dialog, "Folder and IPs"))
+assert(not button(dialog, "Server IPs"))
 tap("Sign out")
 info.ok_callback()
 assert(Config.load().host=="")
