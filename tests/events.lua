@@ -5,6 +5,8 @@ package.loaded["datastorage"] = { getSettingsDir = function() return "." end }
 local Config = require("inbox_config")
 local tmp = os.tmpname()
 Config.path = tmp .. " reader's.netrc"
+local draft = tmp .. ".test"
+os.tmpname = function() return draft end
 local dialog, info, closed
 package.loaded["ui/widget/infomessage"] = {new = function(_, item) return item end}
 package.loaded["ui/widget/confirmbox"] = {new = function(_, item) return item end}
@@ -74,11 +76,17 @@ local function tap(label)
     end
     error(label)
 end
+local function press(name)
+    for _, row in ipairs(dialog.buttons) do
+        for _, b in ipairs(row) do if b.text == name then return b.callback() end end
+    end
+    error(name)
+end
 local function edit(label, values, valid)
     tap(label)
     closed = nil
     dialog.values = values
-    dialog.buttons[1][2].callback()
+    press(label == "Pair with phone" and "Show QR code" or "Save")
     assert((closed == dialog) == valid, label)
 end
 plugin:onResume()
@@ -92,12 +100,14 @@ assert(dialog.fields[3].text_type == "password")
 edit("Server and sign-in", {"other.invalid", "kindle", ""}, false)
 assert(not dialog.fields[3].text)
 edit("Server and sign-in", {"reader.invalid", "kindle", ""}, false)
-edit("Delivery folder and LAN", {"/books", "300.0.0.1"}, false)
-edit("Delivery folder and LAN", {"/books/../plugins", ""}, false)
-edit("Delivery folder and LAN", {"/My Books", "192.0.2.8"}, true)
+edit("Folder and IPs", {"/books", "300.0.0.1", ""}, false)
+edit("Folder and IPs", {"/books/../plugins", "", ""}, false)
+edit("Folder and IPs", {"/My Books", "192.0.2.8", "192.0.2.8"}, false)
+edit("Folder and IPs", {"/My Books", "", "999.1.1.1"}, false)
+edit("Folder and IPs", {"/My Books", "192.0.2.8", "192.0.2.9"}, true)
 local c = Config.load()
 assert(c.host=="reader.invalid" and c.port==8443 and c.password=="test_token")
-assert(c.ip=="192.0.2.8" and c.folder=="/My Books")
+assert(c.ip=="192.0.2.8" and c.folder=="/My Books" and c.fallback=="192.0.2.9")
 edit("Transfer limits", {"5","60","4"}, false)
 edit("Transfer limits", {"30","120","2"}, true)
 assert(Config.load().limit == 2)
@@ -169,13 +179,21 @@ tap("Automatic checks")
 assert(not next(callbacks))
 plugin:onNetworkConnected()
 assert(not next(callbacks) and Config.load().automatic == 0)
+package.loaded["ui/trapper"] = {
+    wrap = function(_, fn) fn() end,
+    dismissablePopen = function(_, cmd)
+        assert(cmd:find("'manual'", 1, true))
+        assert(not cmd:find("test_token",1,true))
+        runs = runs + 1
+        return true, "Books received: 2\n"
+    end,
+}
 tap("Check now")
-assert(runs==7)
+assert(runs==7 and info.text=="Books received: 2")
 tap("Forget server")
 info.ok_callback()
 assert(Config.load().host=="" and not files[marker])
 assert(not plugin.onPageUpdate and not next(callbacks))
-remove(tmp)
 print("Setup, credential handling, triggers, manual delivery and cancellation passed")
 
 -- Pairing requires explicit phone approval. No device password in the URL or shell arguments.
@@ -188,29 +206,82 @@ package.loaded["ui/trapper"] = {
     dismissablePopen = function(_, cmd)
         calls = calls + 1
         assert(not cmd:find(secret,1,true))
-        assert(cmd:find("reader.invalid:8443:192.0.2.8",1,true))
-        if cmd:find("/pair/start",1,true) then
-            assert(cmd:find("POST",1,true))
+        assert(not cmd:find("test_token",1,true))
+        assert(cmd:find(Config.quote(draft), 1, true))
+        local f = assert(open(draft))
+        local content = f:read("*a")
+        f:close()
+        assert(content:find("machine reader.invalid ",1,true))
+        assert(content:find("# fallback 192.0.2.9",1,true))
+        if cmd:find("'start'",1,true) then
             return true, link .. " 012345 " .. secret .. "\n"
+        elseif cmd:find("'probe'",1,true) then
+            return true, "Pairing available via primary IP."
+        elseif cmd:find("'test'",1,true) then
+            if content:find("password bad",1,true) then return true, "Error: Authentication failed" end
+            return true, "Sign-in verified via fallback IP."
         end
-        assert(cmd:find("/pair/status/" .. link,1,true))
+        assert(cmd:find("'finish'",1,true) and cmd:find(link,1,true))
         return true, approved and "approved\n" or "pending\n"
     end,
 }
-edit("Pair with phone", {"http://wrong", "", "/Books"}, false)
+-- A failed or cancelled test leaves the form, saved settings and queue alone.
+tap("Server and sign-in")
+dialog.values = {"reader.invalid:8443", "kindle", "bad"}
+press("Folder and IPs")
+dialog.values = {"/My Books", "192.0.2.8", "192.0.2.9"}
+press("Test connection")
+assert(info.text=="Authentication failed" and not open(draft) and Config.load().host=="")
+press("Sign-in")
+assert(dialog.fields[3].text=="bad")
+dialog.values = {"reader.invalid:8443", "kindle", "test_token"}
+online=false
+press("Test connection")
+assert(info.text:find("Offline") and calls==1)
+online=true
+press("Test connection")
+assert(info.text:find("fallback") and info.ok_text=="Save" and Config.load().host=="")
+assert(not open(draft))
+info.ok_callback()
+assert(Config.load().folder=="/My Books" and Config.load().fallback=="192.0.2.9")
+tap("Folder and IPs")
+dialog.values={"/Something else", "", "192.0.2.9"}
+press("Test connection")
+assert(info.text:find("verified") and Config.load().folder=="/My Books")
+press("Cancel")
+tap("Test connection")
+assert(info.text:find("verified") and runs==7)
+tap("Forget server")
+info.ok_callback()
+calls=0
+edit("Pair with phone", {"http://wrong", "/Books", "", ""}, false)
 assert(calls == 0)
-edit("Pair with phone", {"reader.invalid:8443","192.0.2.8","/Books"}, true)
+tap("Pair with phone")
+dialog.values={"reader.invalid:8443","/Books","192.0.2.8","192.0.2.9"}
+press("Test connection")
+assert(info.ok_text=="Show QR code" and info.text:find("Pairing available"))
+assert(calls==1 and not open(draft))
+info.ok_callback()
 assert(info.text == "https://reader.invalid:8443/pair/" .. link and info.title:find("012345"))
-assert(not next(callbacks) and calls==1 and Config.load().host=="")
+assert(not next(callbacks) and calls==2 and Config.load().host=="")
 info.dismiss_callback()
-assert(calls==2 and Config.load().host=="")
+assert(calls==3 and Config.load().host=="" and info.ok_text=="Try again")
 approved=true
 tap("Finish pairing")
 local paired=Config.load()
 assert(paired.host=="reader.invalid" and paired.folder=="/Books" and paired.port==8443)
 assert(paired.user=="paired" and paired.password==secret and paired.ip=="192.0.2.8")
-assert(not next(callbacks) and calls==3)
+assert(paired.fallback=="192.0.2.9" and info.ok_text=="Download now")
+assert(not next(callbacks) and calls==4 and not open(draft) and runs==7)
 tap("Forget server")
 info.ok_callback()
 assert(Config.load().host=="")
-print("Phone approval, QR isolation, manual finish and device credential storage passed")
+-- Previously released settings have no fallback.
+local legacy = assert(open(Config.path,"w"))
+legacy:write("machine reader.invalid login kindle password test_token\n# ip 192.0.2.8\n# folder /Books\n")
+legacy:close()
+local oldConfig=Config.load()
+assert(oldConfig.ip=="192.0.2.8" and oldConfig.fallback=="" and oldConfig.folder=="/Books")
+remove(Config.path)
+remove(tmp)
+print("Draft connection tests, fallback, QR approval, manual results and upgrade passed")

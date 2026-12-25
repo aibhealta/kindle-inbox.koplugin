@@ -2,11 +2,11 @@
 local Config = {}
 Config.path = require("datastorage"):getSettingsDir() .. "/kindle-inbox.netrc"
 Config.defaults = {
-    host = "", port = 443, user = "kindle", password = "", ip = "",
+    host = "", port = 443, user = "kindle", password = "", ip = "", fallback = "",
     folder = "/mnt/us/documents/Inbox", automatic = 1,
     wake = 6, connect = 2, close = 1, cooldown = 30, budget = 90, limit = 3,
 }
-local keys = {"port", "ip", "folder", "automatic", "wake", "connect", "close", "cooldown", "budget", "limit"}
+local keys = {"port", "ip", "fallback", "folder", "automatic", "wake", "connect", "close", "cooldown", "budget", "limit"}
 local ranges = {
     port = {1, 65535}, automatic = {0, 1}, wake = {0, 120}, connect = {0, 120},
     close = {0, 120}, cooldown = {1, 3600}, budget = {10, 300}, limit = {1, 3},
@@ -57,6 +57,10 @@ function Config.validate(c)
         return nil, "Use a device username and password containing letters, numbers or . _ ~ -"
     end
     if c.ip ~= "" and not ipv4(c.ip) then return nil, "Enter a LAN IPv4 address or leave it blank." end
+    if c.fallback ~= "" then
+        if not ipv4(c.fallback) then return nil, "Enter a fallback IPv4 address or leave it blank." end
+        if c.fallback == c.ip then return nil, "Use a different IP for fallback." end
+    end
     if not c.folder:match("^/.+") or c.folder:find("%c") or (c.folder .. "/"):find("/%.%./") then
         return nil, "Use an absolute download folder without '..' segments."
     end
@@ -71,17 +75,18 @@ function Config.load()
     c.host, c.user, c.password = line:match("^machine (%S+) login (%S+) password (%S+)$")
     for l in f:lines() do
         local key, value = l:match("^# (%w+) (.*)$")
-        if ranges[key] or key == "ip" or key == "folder" then c[key] = value end
+        if ranges[key] or key == "ip" or key == "fallback" or key == "folder" then c[key] = value end
     end
     f:close()
     if c.host and Config.validate(c) then return c end
     return Config.copy(), "Invalid settings. Check the server and device password."
 end
 
-function Config.save(c)
+function Config.save(c, path)
+    path = path or Config.path
     local valid, err = Config.validate(c)
     if not valid then return nil, err end
-    local tmp = Config.path .. ".new"
+    local tmp = path .. ".new"
     os.remove(tmp)
     local rc = os.execute("umask 077; set -C; : > " .. Config.quote(tmp))
     if rc ~= true and rc ~= 0 then return nil, "Cannot create settings file." end
@@ -90,7 +95,7 @@ function Config.save(c)
     local lines = {"machine " .. c.host .. " login " .. c.user .. " password " .. c.password}
     for _, k in ipairs(keys) do lines[#lines + 1] = "# " .. k .. " " .. c[k] end
     local wrote = f:write(table.concat(lines, "\n"), "\n")
-    if not f:close() or not wrote or not os.rename(tmp, Config.path) then
+    if not f:close() or not wrote or not os.rename(tmp, path) then
         os.remove(tmp)
         return nil, "Settings could not be saved."
     end
