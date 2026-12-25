@@ -34,6 +34,10 @@ The menu shows your sign-in method, server and destination. **Last download chec
 - **Download settings** shows the automatic download switch and the timing and limits already in effect.
 - **Account and server** lets you change the login, edit **Server IPs** or sign out.
 
+### Progress popup (v1.5)
+
+A popup appears during every check, automatic or manual. It shows when the plugin is looking for books, then each title with rough progress, then the number received. Tap to hide it without stopping the download. Automatic checks that find nothing, or fail before finding a waiting book, close it without another message. The popup reads a local progress file only while a check is running.
+
 ### Restoring books
 
 Deleting a local file does not automatically request another copy. **Download history** requires a connection and a server that retains verified copies. A book marked **Unavailable** has a receipt but no verified copy available from the server. Choose **Older downloads** to continue beyond the first 40 entries when available.
