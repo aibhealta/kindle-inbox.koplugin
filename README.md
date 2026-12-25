@@ -12,21 +12,22 @@ The target is a Kindle running KOReader with a POSIX shell, /proc/uptime, /proc/
 
 ## Set up
 
-### Pair with your phone (v1.1 or later)
+### Connect and test (v1.2 or later)
 
-Use this option if your inbox server supports phone approval. Both devices need access to your server.
+Open **Kindle Inbox** in KOReader with Wi-Fi connected. Choose one sign-in method.
 
-1. Connect to Wi-Fi and choose **Kindle Inbox → Pair with phone**. Enter the HTTPS hostname, optional LAN IPv4 override for the reader, and the folder where you want books saved.
-2. Tap **Show QR code**. Scan it with your phone, verify the site address, sign in and type the six digits displayed above the QR into the phone. Only approve a reader in your possession.
-3. After approval, close the QR screen. If needed, use **Finish pairing**. Check your folder before choosing **Check now**. Start again if the code expires.
+- **Pair with phone** needs a server with phone approval. Enter the HTTPS hostname, download folder and any IP overrides. **Test connection** checks pairing availability. Choose **Show QR code**, scan it with your phone, verify the site address, sign in and enter the six digits displayed above the QR. Close the QR screen after approval. You can download now or later. Use **Finish pairing** to retry approval, or start over if the code expired.
+- **Server and sign-in** takes the HTTPS hostname, optional port (for example `books.example.org:8443`), device username and password. Use letters, digits or `._~-` in the credentials. Switch to **Folder and IPs** to adjust delivery without losing your entries. **Test connection** on either page checks your draft credentials against the pending list and offers **Save** on success. Errors leave your entries available to edit.
 
 The QR contains an approval link. The separate random device password stays on the reader. The plugin checks approval on dismissal or on request and never polls while waiting.
 
-### Use a device password
+### Folder and IPs
 
-1. Open **Kindle Inbox → Server and sign-in**. Enter your HTTPS hostname, optionally with a port, such as `books.example.org:8443`. Enter the username and a dedicated device password from your server. Use letters, digits or `._~-` for these credentials.
-2. Open **Delivery folder and LAN** if you want a different destination or your Wi-Fi needs an IPv4 override. The default folder is `/mnt/us/documents/Inbox`. Leave the override blank to use DNS. With an override the client still verifies the certificate against the hostname.
-3. Connect to Wi-Fi and select **Check now**. Open **Status** for the result. A successful check can download and acknowledge real books.
+Set **Download folder** to your existing books directory before downloading. The default is `/mnt/us/documents/Inbox`. Leave both IPs blank for DNS. If you use different networks, you can enter a primary IPv4 address and a fallback IPv4 address. A blank primary with a fallback tries DNS first. Both routes must serve the same HTTPS hostname and certificate validation is always enabled. Your Wi-Fi or router must already provide a route to the relevant IP.
+
+When a connection fails before sending the request, the plugin tries the other address once within the same time budget. It remembers the last working route in temporary storage until reboot or a change of addresses. Authentication errors never trigger a second login. No extra idle requests are made.
+
+**Test connection** shows which route answered. It never downloads or acknowledges a book. **Check now** performs a real delivery and shows the result directly. Tap the progress message to let it finish in the background. **Status** retains the last delivery result.
 
 Settings stay on the reader in `settings/kindle-inbox.netrc`, separate from the plugin. The file contains a plaintext device password. Keep it out of shared backups and screenshots. A blank password field retains the saved password only for the same server, port and username. **Forget server** removes the settings and leaves downloaded books alone.
 
