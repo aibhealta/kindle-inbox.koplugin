@@ -234,7 +234,7 @@ assert(popup.text:find("Looking for new books") and not popup.timeout)
 report()
 assert(info == popup and polling)
 report("book 1 2 1000 A_Good_Book-0123456789abcdef.fb2.zip")
-assert(closed == popup and info.text:find("Downloading book 1 of 2…\nA Good Book\n\n", 1, true))
+assert(closed == popup and info.text:find("Downloading book 1 of 2…\nA Good Book\nTap to hide.", 1, true))
 partial = 600
 report()
 assert(info.text:find("A Good Book\n50%", 1, true))

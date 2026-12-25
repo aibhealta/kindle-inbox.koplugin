@@ -60,7 +60,7 @@ local function showPopup(text)
     closePopup()
     local box
     box = require("ui/widget/infomessage"):new{
-        text = text .. "\n\nTap to hide.",
+        text = text .. "\nTap to hide.",
         -- KOReader also calls this when the plugin closes the popup itself.
         dismiss_callback = function()
             if popup ~= box then return end
